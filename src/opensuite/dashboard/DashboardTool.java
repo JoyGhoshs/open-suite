@@ -185,6 +185,7 @@ public class DashboardTool implements ToolModule {
         // does nothing. Hand the context to every registered viewer now, so an
         // audit-item, scan or logger request reads the same as any other.
         for (MessageEditor m : editors) m.setContext(ctx);
+        opensuite.ui.IssueMenu.install(issuesTable, ctx, r -> issuesModel.issueAt(issuesTable.convertRowIndexToModel(r)));
         // Let a right-click in the site map or history start a scan through us.
         ctx.setScanLauncher((url, audit) ->
                 startSpiderFor(url, audit, opensuite.engine.ScanConfig.preset("Balanced"), 10));
@@ -1232,6 +1233,53 @@ public class DashboardTool implements ToolModule {
         }
     }
 
+    /** The engines that can raise a finding, and the small badge shown beside it in the Issues table. */
+    private static final java.util.Map<String, Color> ENGINE_COLORS = java.util.Map.of(
+            "zap", new Color(0x4C, 0x8B, 0xDF), "nuclei", new Color(0xDB, 0x61, 0x2F), "native", new Color(0x3E, 0xA6, 0x6B));
+
+    private static String engineLabel(String engine) {
+        return switch (engine) {
+            case "zap" -> "OWASP ZAP";
+            case "nuclei" -> "nuclei";
+            case "native" -> "Open Suite's native engine";
+            default -> engine;
+        };
+    }
+
+    /** A small filled circle, one letter, in the engine's own colour; blank when the engine is unknown (an older finding). */
+    private static Icon engineBadge(String engine) {
+        Color c = ENGINE_COLORS.get(engine);
+        if (c == null) return new Icon() {
+            @Override public int getIconWidth()  { return 13; }
+            @Override public int getIconHeight() { return 13; }
+            @Override public void paintIcon(Component comp, Graphics g, int x, int y) { }
+        };
+        // "nuclei" and "native" both start with N, so the badge letter is picked by hand, not from the name.
+        char letter = switch (engine) {
+            case "zap" -> 'Z';
+            case "nuclei" -> 'N';
+            case "native" -> 'O'; // "Open Suite"'s own engine
+            default -> '?';
+        };
+        return new Icon() {
+            @Override public int getIconWidth()  { return 13; }
+            @Override public int getIconHeight() { return 13; }
+            @Override public void paintIcon(Component comp, Graphics g, int x, int y) {
+                Graphics2D g2 = (Graphics2D) g.create();
+                g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+                g2.setColor(c);
+                g2.fillOval(x, y, 12, 12);
+                g2.setColor(Color.WHITE);
+                g2.setFont(g2.getFont().deriveFont(java.awt.Font.BOLD, 8.5f));
+                java.awt.FontMetrics fm = g2.getFontMetrics();
+                int tx = x + (12 - fm.charWidth(letter)) / 2;
+                int ty = y + (12 + fm.getAscent() - fm.getDescent()) / 2;
+                g2.drawString(String.valueOf(letter), tx, ty);
+                g2.dispose();
+            }
+        };
+    }
+
     /** A thin-lined mark in a ring (pause, play) or the suite's gear and help marks, {@code s} px across. */
     private static void paintMark(Graphics2D g, String kind, int s, int x, int y) {
         if ("gear".equals(kind)) { opensuite.ui.Glyphs.gear(s, Theme.TEXT).paintIcon(null, g, x, y); return; }
@@ -1260,8 +1308,22 @@ public class DashboardTool implements ToolModule {
         Ui.distributeWidths(issuesTable, ISSUE_COLUMN_WIDTHS);
         Ui.severityColumn(issuesTable, 6);           // Severity column
         Ui.severityIconColumn(issuesTable, 2, 6, 7);  // the issue badge before the issue type
+        issuesTable.getColumnModel().getColumn(1).setCellRenderer(new javax.swing.table.DefaultTableCellRenderer() {
+            @Override public java.awt.Component getTableCellRendererComponent(JTable t, Object v,
+                    boolean sel, boolean focus, int row, int column) {
+                super.getTableCellRendererComponent(t, v, sel, focus, row, column);
+                Issue issue = issuesModel.issueAt(t.convertRowIndexToModel(row));
+                String engine = issue == null ? "" : issue.engine();
+                setIcon(engineBadge(engine));
+                setIconTextGap(6);
+                setToolTipText(engine.isEmpty() ? null : "Found by " + engineLabel(engine));
+                return this;
+            }
+        });
         issuesTable.getSelectionModel().addListSelectionListener(this::onIssueRowSelected);
-        opensuite.ui.IssueMenu.install(issuesTable, ctx, r -> issuesModel.issueAt(issuesTable.convertRowIndexToModel(r)));
+        // IssueMenu.install is deferred to init(): this table is built in the
+        // constructor, before ctx exists, and a lambda here would capture that
+        // null forever instead of the real context init() goes on to assign.
 
         // Newest first, as the reference lists them; the Time column sorts by the moment, not its text.
         javax.swing.table.TableRowSorter<IssueTableModel> sorter = new javax.swing.table.TableRowSorter<>(issuesModel);
@@ -3171,6 +3233,10 @@ public class DashboardTool implements ToolModule {
             try {
                 ze.start();
                 new opensuite.engine.ZapScanner(ctx, ze).auditRequests(items, active, cfg, task);
+                if (active) {
+                    runNucleiFor(task, items, cfg);
+                    runNativeChecksFor(task, items, cfg);
+                }
             } catch (Exception ex) {
                 task.log("Scan engine error: " + ex.getMessage());
                 task.setFailure(ex.getMessage());
@@ -3179,6 +3245,144 @@ public class DashboardTool implements ToolModule {
         }, "zap-audit-items");
         t.setDaemon(true);
         t.start();
+    }
+
+    /** The most in-scope messages a crawl-and-audit scan's native checks probe; a full-site audit can discover far more than is worth re-sending. */
+    private static final int NATIVE_CHECK_MESSAGE_CAP = 500;
+
+    /**
+     * After the ZAP audit, probe each distinct host among the audited items
+     * with the bundled nuclei engine too, when it is available.
+     */
+    private void runNucleiFor(opensuite.core.ScanTask task, java.util.List<opensuite.engine.ZapScanner.Item> items, opensuite.engine.ScanConfig cfg) {
+        java.util.LinkedHashSet<String> hosts = new java.util.LinkedHashSet<>();
+        for (opensuite.engine.ZapScanner.Item item : items) hosts.add(item.service().url());
+        runNucleiForHosts(task, hosts, cfg);
+    }
+
+    /**
+     * Run the bundled nuclei engine on each given host, when it is available.
+     * Its findings are added to the task's issue set under the task's own
+     * source label, so they count toward this task's badges exactly like a
+     * ZAP finding does, without touching {@link opensuite.engine.ZapScanner}.
+     * When nuclei is not available in this build, that is logged plainly
+     * rather than skipped in silence, so a scan that never shows a nuclei
+     * line is explained rather than looking like it simply never ran.
+     */
+    private void runNucleiForHosts(opensuite.core.ScanTask task, java.util.Collection<String> hosts, opensuite.engine.ScanConfig cfg) {
+        if (task.cancelled() || hosts.isEmpty()) return;
+        opensuite.nuclei.NucleiEngine ne = opensuite.nuclei.NucleiEngine.shared();
+        if (ne == null || !ne.available()) {
+            task.log("nuclei is not available in this build (run ./fetch-nuclei.sh and ./fetch-nuclei-templates.sh, "
+                    + "then rebuild, to enable it) - skipping nuclei for this scan.");
+            ctx.taskChanged(task);
+            return;
+        }
+        String source = "Scan " + task.number;
+        String severities = cfg == null ? null : cfg.nucleiSeverities();
+        task.log("Running nuclei on " + hosts.size() + " host" + (hosts.size() == 1 ? "" : "s")
+                + (severities == null ? "" : " (" + severities + " severity)") + "...");
+        ctx.taskChanged(task);
+        Integer proxyPort = ctx.proxyPort() > 0 ? ctx.proxyPort() : null;
+        int hostIdx = 0;
+        for (String url : hosts) {
+            if (task.cancelled()) break;
+            hostIdx++;
+            task.log("nuclei (" + hostIdx + "/" + hosts.size() + "): " + url);
+            ctx.taskChanged(task);
+            try {
+                ne.scan(url, proxyPort, 600, severities, issue -> {
+                    issue.setSource(source);
+                    ctx.addIssue(issue);
+                });
+            } catch (Exception ex) {
+                task.log("nuclei on " + url + ": " + ex.getMessage());
+            }
+        }
+        recomputeCounts(task, source);
+        task.log("nuclei finished.");
+        ctx.taskChanged(task);
+    }
+
+    /**
+     * After the ZAP audit, run Open Suite's own native active-scan checks
+     * (reflected XSS, error-based SQL injection, more to follow) on each
+     * audited request too. Unlike nuclei, these are per-request, not
+     * per-host: they probe the request's own parameters, so each item is
+     * scanned individually.
+     */
+    private void runNativeChecksFor(opensuite.core.ScanTask task, java.util.List<opensuite.engine.ZapScanner.Item> items, opensuite.engine.ScanConfig cfg) {
+        java.util.List<opensuite.core.HttpService> services = new ArrayList<>();
+        java.util.List<opensuite.core.HttpMessage> requests = new ArrayList<>();
+        for (opensuite.engine.ZapScanner.Item item : items) {
+            services.add(item.service());
+            requests.add(item.request());
+        }
+        runNativeChecks(task, services, requests, cfg);
+    }
+
+    /**
+     * As {@link #runNativeChecksFor}, but for a whole crawl-and-audit scan:
+     * every message the proxy has recorded that falls in {@code scope} is a
+     * candidate, capped at {@link #NATIVE_CHECK_MESSAGE_CAP} so a large site
+     * does not turn into an unbounded number of probe requests.
+     */
+    private void runNativeChecksForScope(opensuite.core.ScanTask task, opensuite.core.Scope scope, opensuite.engine.ScanConfig cfg) {
+        java.util.List<opensuite.core.HttpService> services = new ArrayList<>();
+        java.util.List<opensuite.core.HttpMessage> requests = new ArrayList<>();
+        for (opensuite.core.LogEntry e : ctx.store().all()) {
+            if (services.size() >= NATIVE_CHECK_MESSAGE_CAP) break;
+            opensuite.core.HttpMessage req = e.request();
+            if (req == null || e.service() == null || !scope.isInScope(e.service(), req.path())) continue;
+            services.add(e.service());
+            requests.add(req);
+        }
+        runNativeChecks(task, services, requests, cfg);
+    }
+
+    private void runNativeChecks(opensuite.core.ScanTask task, java.util.List<opensuite.core.HttpService> services,
+                                  java.util.List<opensuite.core.HttpMessage> requests, opensuite.engine.ScanConfig cfg) {
+        if (task.cancelled() || requests.isEmpty()) return;
+        String source = "Scan " + task.number;
+        int styleBudget = cfg == null ? Integer.MAX_VALUE : cfg.nativeCheckStyleBudget();
+        task.log("Running native checks on " + requests.size() + " request" + (requests.size() == 1 ? "" : "s") + "...");
+        ctx.taskChanged(task);
+        opensuite.activescan.NativeActiveScanEngine engine = new opensuite.activescan.NativeActiveScanEngine();
+        int found = 0;
+        for (int idx = 0; idx < requests.size(); idx++) {
+            if (task.cancelled()) break;
+            opensuite.core.HttpService svc = services.get(idx);
+            opensuite.core.HttpMessage req = requests.get(idx);
+            task.log("Native checks (" + (idx + 1) + "/" + requests.size() + "): " + req.method() + " " + svc.url() + req.path());
+            ctx.taskChanged(task);
+            try {
+                for (opensuite.core.Issue issue : engine.scan(svc, req, task::cancelled, styleBudget)) {
+                    issue.setSource(source);
+                    ctx.addIssue(issue);
+                    found++;
+                }
+            } catch (Exception ex) {
+                task.log("native checks on " + svc.url() + req.path() + ": " + ex.getMessage());
+            }
+        }
+        recomputeCounts(task, source);
+        task.log("native checks finished (" + found + " finding(s)).");
+        ctx.taskChanged(task);
+    }
+
+    /** Badge counts for one task's source, recomputed from the shared issue set so more than one engine's findings merge correctly. */
+    private void recomputeCounts(opensuite.core.ScanTask task, String source) {
+        int h = 0, m = 0, l = 0, i = 0;
+        for (opensuite.core.Issue is : ctx.issues()) {
+            if (!is.foundBy(source)) continue;
+            switch (is.severity()) {
+                case HIGH -> h++;
+                case MEDIUM -> m++;
+                case LOW -> l++;
+                case INFORMATION -> i++;
+            }
+        }
+        task.setCounts(h, m, l, i);
     }
 
     private opensuite.core.ScanTask startSpiderFor(String url, boolean thenAudit) {
@@ -3320,6 +3524,12 @@ public class DashboardTool implements ToolModule {
                 zs.setCrawlThreads(threads);
                 zs.setScanScope(own);
                 zs.crawlAndAudit(fseeds, thenAudit, cfg, task);
+                if (thenAudit) {
+                    java.util.List<String> hosts = new ArrayList<>();
+                    for (opensuite.engine.ZapScanner.Seed sd : fseeds) hosts.add(sd.service().url());
+                    runNucleiForHosts(task, hosts, cfg);
+                    runNativeChecksForScope(task, own, cfg);
+                }
             } catch (Exception ex) {
                 task.log("Scan engine error: " + ex.getMessage());
                 opensuite.core.Debug.error("scan " + task.number + " stopped on an engine error", ex);

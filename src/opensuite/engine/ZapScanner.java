@@ -1314,6 +1314,7 @@ public final class ZapScanner {
         }
         Issue made = b.build();
         made.setAttack(nz(ZapApi.str(a, "attack")));
+        made.setEngine("zap");
         return made;
     }
 

@@ -20,6 +20,16 @@ than packed into the jar:
 - **Chromium**, the embedded testing browser, BSD-licensed open-source build,
   fetched by `fetch-browser.sh`, or by the application itself the first time
   the browser is opened on a machine that has none.
+- **Nuclei**, by ProjectDiscovery, licensed MIT. Source:
+  https://github.com/projectdiscovery/nuclei. Open Suite runs nuclei with no
+  user interface, as a headless scan engine on the loopback, alongside ZAP and
+  Open Suite's own native checks: its findings are mapped into Open Suite's
+  own issue model and shown in Open Suite's UI. The engine binary is fetched
+  by `fetch-nuclei.sh`.
+- **Nuclei Templates**, the community template corpus maintained by
+  ProjectDiscovery and contributors, licensed MIT. Source:
+  https://github.com/projectdiscovery/nuclei-templates. Fetched by
+  `fetch-nuclei-templates.sh`.
 
 # Organisation logos
 

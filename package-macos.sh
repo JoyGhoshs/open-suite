@@ -10,7 +10,7 @@
 # Security > Open Anyway.
 #
 # Needs: an Apple Silicon Mac, and engine/ and browser/ fetched for it
-# (./fetch-zap.sh, ./fetch-browser.sh). The JDK is fetched if missing.
+# (./setup.sh, plus ./fetch-browser.sh). The JDK is fetched if missing.
 set -euo pipefail
 DIR="$(cd "$(dirname "$0")" && pwd)"
 cd "$DIR"

@@ -174,4 +174,37 @@ public record ScanConfig(
     public static ScanConfig crawlDefault() {
         return preset("Fast");
     }
+
+    /**
+     * Nuclei's own {@code -severity} filter for this tier's attack strength.
+     * Nuclei's community template corpus is too large for the "every tier
+     * tests the same things" promise above to extend to it the way it does
+     * to ZAP's own fixed set of rules; instead, a lighter tier runs the
+     * highest-signal templates only, and the top tier runs the whole corpus.
+     */
+    public String nucleiSeverities() {
+        return switch (attackStrength) {
+            case "LOW" -> "critical,high";
+            case "MEDIUM" -> "critical,high,medium";
+            case "HIGH" -> "critical,high,medium,low";
+            default -> "critical,high,medium,low,info"; // INSANE
+        };
+    }
+
+    /**
+     * How many payload styles a native check with several (the blind SQLi
+     * checks try a numeric-context and a string-context style, the time-based
+     * one also tries MSSQL and PostgreSQL) attempts before giving up on an
+     * insertion point. Every tier tries at least one style, so coverage never
+     * drops to zero; a lighter tier just stops sooner, the same way ZAP's own
+     * attack strength probes a vector less hard without skipping it.
+     */
+    public int nativeCheckStyleBudget() {
+        return switch (attackStrength) {
+            case "LOW" -> 1;
+            case "MEDIUM" -> 2;
+            case "HIGH" -> 3;
+            default -> Integer.MAX_VALUE; // INSANE: try every style
+        };
+    }
 }

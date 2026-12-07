@@ -77,6 +77,10 @@ public final class Issue implements java.io.Serializable {
     // Dashboard metadata, set after construction.
     private final long time = System.currentTimeMillis();
     private String source = "";    // which task found it (e.g. "Live audit", "Scan 3")
+    // Which scan engine produced this finding: "zap", "nuclei" or "native". Empty
+    // for a finding older than this field, or from a hand-written check that
+    // predates there being more than one engine; the UI shows no badge then.
+    private String engine = "";
     private String comment = "";   // user-editable note
     // The payload the scanner sent to raise this finding; empty for a passive one. Added later: null in older projects.
     private String attack;
@@ -163,6 +167,9 @@ public final class Issue implements java.io.Serializable {
         this.source = s == null ? "" : s;
         if (!this.source.isEmpty()) addFoundBy(this.source);
     }
+    /** Which scan engine produced this finding ("zap", "nuclei" or "native"), or "" when that is not known. */
+    public String engine()           { return engine == null ? "" : engine; }
+    public void setEngine(String e)  { this.engine = e == null ? "" : e; }
     /** The payload that was sent to raise the finding, or "" when nothing was. */
     public String attack()           { return attack == null ? "" : attack; }
     public void setAttack(String a)  { this.attack = a; }

@@ -127,6 +127,8 @@ public final class RunTests {
         new opensuite.agent.AgentToolsTest().run();
         new opensuite.agent.TargetToolsTest().run();
         new opensuite.nuclei.TemplateCatalogTest().run();
+        new opensuite.nuclei.NucleiEngineTest().run();
+        new opensuite.activescan.NativeActiveScanEngineTest().run();
         new opensuite.core.NetworkConfigTest().run();
         new opensuite.core.PlatformAuthTest().run();
         new opensuite.core.LaunchTest().run();

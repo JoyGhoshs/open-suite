@@ -2,10 +2,12 @@
 # Build a self-contained, timestamped release jar for Linux.
 #
 # Unlike build.sh (a lean ~10 MB dev jar), this embeds the trimmed OWASP ZAP scan
-# engine inside the jar as a resource. On first run the app extracts it once to
-# ~/.opensuite/engine and runs it headless, so the single jar is self-contained:
-# download one file, `java -jar opensuite.jar`, and scanning works. The local
-# file keeps the timestamp in its name; publish.sh uploads it as opensuite.jar.
+# engine, the bundled nuclei binary and its template corpus inside the jar as
+# resources. On first run the app extracts each once (to ~/.opensuite/engine
+# and ~/.opensuite/nuclei) and runs them headless, so the single jar is
+# self-contained: download one file, `java -jar opensuite.jar`, and every
+# bundled scan engine works with no further download. The local file keeps
+# the timestamp in its name; publish.sh uploads it as opensuite.jar.
 #
 # The build is identified by a UTC timestamp (YYYYMMDD-HHMMSS) used for both the
 # filename and the jar's Implementation-Version, which the app shows in its title.
@@ -15,6 +17,7 @@
 set -e
 DIR="$(cd "$(dirname "$0")" && pwd)"
 cd "$DIR"
+source "$DIR/tools/versions"
 
 # Prefer the pinned portable JDK (fetch-jdk.sh) so the release bytecode matches
 # the runtime the AppImage bundles. Falls back to the system JDK if jdk/ is absent.
@@ -67,6 +70,40 @@ if ls engine/zap-*.jar >/dev/null 2>&1; then
 else
     echo "WARNING: no engine/ present. Run ./fetch-zap.sh first, or the release jar"
     echo "         will fall back to a system ZAP at runtime if one is installed."
+fi
+
+if [ -x engine/nuclei/nuclei ] || [ -x engine/nuclei/nuclei.exe ]; then
+    echo "Embedding nuclei engine..."
+    mkdir -p build/opensuite/nuclei
+    if command -v zip >/dev/null 2>&1; then
+        ( cd engine/nuclei && zip -qr -1 "$DIR/build/opensuite/nuclei/nuclei-bin.zip" . )
+    else
+        jar cfM "$DIR/build/opensuite/nuclei/nuclei-bin.zip" -C engine/nuclei .
+    fi
+    echo "  nuclei binary embedded ($(du -h build/opensuite/nuclei/nuclei-bin.zip | cut -f1))"
+else
+    echo "WARNING: no engine/nuclei present. Run ./fetch-nuclei.sh first, or nuclei"
+    echo "         will be unavailable as a scan engine in this build."
+fi
+
+if [ -d engine/nuclei-templates ] && [ -n "$(ls -A engine/nuclei-templates 2>/dev/null)" ]; then
+    echo "Embedding nuclei templates..."
+    mkdir -p build/opensuite/nuclei
+    if command -v zip >/dev/null 2>&1; then
+        ( cd engine/nuclei-templates && zip -qr -1 "$DIR/build/opensuite/nuclei/templates.zip" . )
+    else
+        jar cfM "$DIR/build/opensuite/nuclei/templates.zip" -C engine/nuclei-templates .
+    fi
+    echo "  nuclei templates embedded ($(du -h build/opensuite/nuclei/templates.zip | cut -f1))"
+else
+    echo "WARNING: no engine/nuclei-templates present. Run ./fetch-nuclei-templates.sh first."
+fi
+
+# A single scalar marker (binary version + templates version) is enough to
+# tell NucleiEngine when to re-extract: unlike ZAP's many independently
+# versioned add-ons, nuclei has exactly two pinned pieces.
+if [ -d build/opensuite/nuclei ]; then
+    printf '%s+%s' "${NUCLEI_VERSION:-unknown}" "${NUCLEI_TEMPLATES_VERSION:-unknown}" > build/opensuite/nuclei/VERSION
 fi
 
 printf 'Main-Class: opensuite.ui.Main\nImplementation-Version: %s\n' "$TS" > dist/.manifest.txt

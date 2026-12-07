@@ -101,6 +101,14 @@ browser "chromium" "$CHROMIUM_REVISION" Linux
 browser "chromium-windows" "$CHROMIUM_REVISION_WINDOWS" Windows
 browser "chromium-mac" "$CHROMIUM_REVISION_MAC_ARM" Mac
 
+# Nuclei engine and its template corpus: latest GitHub release tag of each.
+NUCLEI_LATEST=$(curl -fsS --max-time 20 https://api.github.com/repos/projectdiscovery/nuclei/releases/latest 2>/dev/null \
+    | grep -oE '"tag_name": *"[^"]*"' | head -1 | cut -d'"' -f4 | sed 's/^v//')
+check "nuclei" "${NUCLEI_VERSION:-}" "$NUCLEI_LATEST"
+NUCLEI_TEMPLATES_LATEST=$(curl -fsS --max-time 20 https://api.github.com/repos/projectdiscovery/nuclei-templates/releases/latest 2>/dev/null \
+    | grep -oE '"tag_name": *"[^"]*"' | head -1 | cut -d'"' -f4 | sed 's/^v//')
+check "nuclei-templates" "${NUCLEI_TEMPLATES_VERSION:-}" "$NUCLEI_TEMPLATES_LATEST"
+
 # The vendored jars: the newest release on Maven Central.
 check "bouncycastle" "$BOUNCYCASTLE_VERSION" "$(maven org/bouncycastle/bcprov-jdk18on)"
 check "brotli-dec" "$BROTLI_DEC_VERSION" "$(maven org/brotli/dec)"
@@ -115,8 +123,9 @@ jar "dec-$BROTLI_DEC_VERSION.jar" "$BROTLI_DEC_SHA256"
 
 echo
 echo "To update: edit tools/versions (a version and its SHA256 together),"
-echo "then run the matching fetch script (./fetch-zap.sh, ./fetch-browser.sh)"
-echo "or replace the jar in lib/."
+echo "then run the matching fetch script (./fetch-zap.sh, ./fetch-browser.sh,"
+echo "./fetch-nuclei.sh, ./fetch-nuclei-templates.sh, or ./setup.sh for all of"
+echo "them) or replace the jar in lib/."
 
 if [ "$STRICT" = 1 ] && [ "$BAD" = 1 ]; then
     echo
