@@ -37,6 +37,7 @@ public final class ApplicationLoginPanel extends JPanel {
 
     private final JRadioButton useBrowser = Ui.radio("Use the browser's session (log in to the application in the browser first)", false);
     private final JRadioButton useCredentials = Ui.radio("Log in with a username and password", false);
+    private final JRadioButton useMacro = Ui.radio("Use a recorded login (the OpenSuite session recorder)", false);
     private final JRadioButton useNone = Ui.radio("Do not log in", true);
     private boolean chosenByHand;
 
@@ -86,6 +87,9 @@ public final class ApplicationLoginPanel extends JPanel {
     private final JTable credTable = new JTable(credModel);
     private final JLabel loginResult = Ui.label("Press Test login, then add a session check: a login is confirmed by the text you mark.");
     private final JTextField loginPage = Ui.field("", 34);
+
+    private final JComboBox<String> macroPicker = new JComboBox<>();
+    private final JLabel macroResult = Ui.label("Record a login once, in the browser, then replay it here on every scan.");
 
     private final List<ScanAuth.Header> extra = new ArrayList<>();
     private final AbstractTableModel extraModel = new AbstractTableModel() {
@@ -171,13 +175,14 @@ public final class ApplicationLoginPanel extends JPanel {
         this.targets = targets;
         setOpaque(false);
         ButtonGroup g = new ButtonGroup();
-        g.add(useBrowser); g.add(useCredentials); g.add(useNone);
-        modes = Ui.vbox(useBrowser, useCredentials, useNone);
+        g.add(useBrowser); g.add(useCredentials); g.add(useMacro); g.add(useNone);
+        modes = Ui.vbox(useBrowser, useCredentials, useMacro, useNone);
         add(modes);
 
         body.setOpaque(false);
         body.add(browserCard(), "browser");
         body.add(credentialsCard(), "credentials");
+        body.add(macroCard(), "macro");
         JPanel none = new JPanel(new BorderLayout());
         none.setOpaque(false);
         none.add(Ui.note("The scan runs without a session. Pages that require a login are not reached."), BorderLayout.NORTH);
@@ -189,12 +194,14 @@ public final class ApplicationLoginPanel extends JPanel {
         setLayout(new Shared());
 
         java.awt.event.ActionListener pick = e -> { chosenByHand = true; showMode(); };
-        useBrowser.addActionListener(pick); useCredentials.addActionListener(pick); useNone.addActionListener(pick);
+        useBrowser.addActionListener(pick); useCredentials.addActionListener(pick); useMacro.addActionListener(pick); useNone.addActionListener(pick);
+        refreshMacros();
         showMode();
     }
 
     private void showMode() {
-        cards.show(body, useBrowser.isSelected() ? "browser" : useCredentials.isSelected() ? "credentials" : "none");
+        cards.show(body, useBrowser.isSelected() ? "browser" : useCredentials.isSelected() ? "credentials"
+                : useMacro.isSelected() ? "macro" : "none");
         revalidate();
         boolean session = !useNone.isSelected();
         for (Component c : checkParts) c.setEnabled(session);
@@ -482,6 +489,263 @@ public final class ApplicationLoginPanel extends JPanel {
         }, "login-test").start();
     }
 
+    // ------------------------------------------------------------ recorded login
+
+    /**
+     * A recorded login replayed with the OpenSuite session recorder (also
+     * reachable from Settings &gt; Sessions &gt; Macros, where a saved login
+     * can be reviewed, trimmed or reordered): the scan replays it to log in,
+     * and again whenever the session ends, the same way {@code CREDENTIALS}
+     * mode replays a username and a password.
+     */
+    private JComponent macroCard() {
+        JButton test = Ui.button("Test login", "Replay the selected recording now and show the result");
+        JButton record = Ui.button("Record new...", "Log in to the application in the browser once; every request it takes becomes a replayable login");
+        JButton refresh = Ui.button("Refresh", "Reload the list of recorded logins");
+        test.addActionListener(e -> testMacroLogin(test));
+        record.addActionListener(e -> recordNewMacro());
+        refresh.addActionListener(e -> refreshMacros());
+        JPanel p = new JPanel(new BorderLayout(0, 6));
+        p.setOpaque(false);
+        p.add(Ui.note("The scan replays a login recorded once in the browser, with the OpenSuite session recorder, "
+                + "and repeats it automatically whenever the session ends."), BorderLayout.NORTH);
+        p.add(Ui.form("Recorded login:", macroPicker), BorderLayout.CENTER);
+        p.add(Ui.vbox(Ui.row(test, record, refresh), macroResult), BorderLayout.SOUTH);
+        return p;
+    }
+
+    /** Reload the picker from the sessions the user has recorded or built by hand. */
+    private void refreshMacros() {
+        if (ctx == null) return;
+        String had = (String) macroPicker.getSelectedItem();
+        macroPicker.removeAllItems();
+        for (opensuite.session.Macro m : ctx.sessions().macros()) macroPicker.addItem(m.name);
+        if (had != null) macroPicker.setSelectedItem(had);
+        boolean none = macroPicker.getItemCount() == 0;
+        macroResult.setText(none ? "No login has been recorded yet. Press \"Record new...\" to make one."
+                : "Press Test login, then add a session check: a login is confirmed by the text you mark.");
+    }
+
+    private opensuite.session.Macro selectedMacro() {
+        Object name = macroPicker.getSelectedItem();
+        return name == null ? null : ctx.sessions().macro((String) name);
+    }
+
+    private void testMacroLogin(JButton button) {
+        opensuite.session.Macro m = selectedMacro();
+        if (m == null) { macroResult.setText("Record a login first."); return; }
+        button.setEnabled(false);
+        boolean wasOpen = opensuite.proxy.NewTabPage.open();
+        macroResult.setText(wasOpen ? "Replaying '" + m.name + "' in the browser..." : "Opening the browser and replaying '" + m.name + "'...");
+        if (!wasOpen && ctx.frame() instanceof opensuite.ui.SuiteFrame sf) sf.launchBrowserPublic();
+        new Thread(() -> {
+            String text;
+            List<ScanAuth.Header> got = new ArrayList<>();
+            try {
+                ScanAuth.MacroSession session = ScanAuth.replayMacro(m);
+                got.addAll(session.headers());
+                if (got.isEmpty()) {
+                    text = "Not logged in: the replay produced no session (no cookie or token header was captured).";
+                } else {
+                    boolean shown = opensuite.proxy.NewTabPage.replaySteps(session.steps());
+                    if (!shown && session.lastUrl() != null) shown = opensuite.proxy.NewTabPage.showSession(session.cookies(), session.lastUrl());
+                    text = "Replay completed: a session was received, " + (shown ? "and replayed in the browser."
+                            : "but it could not be shown in the browser (open it first, then press Test login again).")
+                            + " Add a session check to confirm it and to monitor it during the scan.";
+                }
+            } catch (Exception ex) {
+                text = "Not logged in: " + (ex.getMessage() == null ? ex.toString() : ex.getMessage());
+            }
+            final String shown = text;
+            SwingUtilities.invokeLater(() -> {
+                loginSession = got;
+                loginRequests = new ArrayList<>();
+                macroResult.setText(shown);
+                macroResult.setToolTipText(opensuite.ui.Untrusted.text(shown));
+                button.setEnabled(true);
+                showCheck();
+            });
+        }, "macro-login-test").start();
+    }
+
+    /**
+     * Record a new login: open the suite's own browser through the proxy,
+     * then turn what it proxies into a macro. The dialog is one bordered box
+     * - a title, the three steps in order, and a status line that turns live
+     * once recording starts, with a red dot and a running count of requests
+     * captured, so recording looks like it is actually happening.
+     */
+    private void recordNewMacro() {
+        if (ctx == null) return;
+        List<LogEntry> before = ctx.store().all();
+        int cursor = before.isEmpty() ? 0 : before.get(before.size() - 1).number();
+
+        JDialog d = new JDialog(SwingUtilities.getWindowAncestor(this), "OpenSuite session recorder", Dialog.ModalityType.APPLICATION_MODAL);
+
+        JPanel box = new JPanel(new BorderLayout(0, 14));
+        box.setBackground(Theme.CARD);
+        box.setOpaque(true);
+        box.setBorder(BorderFactory.createCompoundBorder(
+                BorderFactory.createLineBorder(Theme.BORDER, 1, true), Ui.pad(20, 24, 18, 24)));
+
+        JLabel title = Ui.bold("Record a login");
+        title.setFont(title.getFont().deriveFont(Font.BOLD, title.getFont().getSize2D() + 2f));
+        JTextArea subtitle = Ui.note("Log in once in the browser; replay it on every scan afterwards.");
+        subtitle.setOpaque(false);
+        subtitle.setForeground(Theme.MUTED);
+        Ui.sizeNote(subtitle, 420);
+        JPanel head = Ui.vbox(title, subtitle);
+
+        JPanel steps = Ui.vbox(
+                step("1", "Press “Open browser”. Open Suite's own browser opens through the proxy."),
+                step("2", "Log in to the application as usual - every request it takes is captured, "
+                        + "including any multi-step or multi-factor flow."),
+                step("3", "Once you are logged in, come back here and press “Stop and save”."));
+
+        JLabel dot = new JLabel("●");
+        dot.setForeground(Theme.SURFACE_3);
+        dot.setFont(dot.getFont().deriveFont(Font.BOLD, 13f));
+        JLabel status = Ui.bold("Not recording");
+        JLabel counter = Ui.label("");
+        counter.setForeground(Theme.MUTED);
+        JPanel statusRow = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 0));
+        statusRow.setOpaque(false);
+        statusRow.add(dot); statusRow.add(status); statusRow.add(counter);
+        statusRow.setBorder(BorderFactory.createCompoundBorder(
+                BorderFactory.createMatteBorder(1, 0, 0, 0, Theme.BORDER), Ui.pad(10, 0, 0, 0)));
+
+        JButton start = Ui.primaryButton("Open browser", null);
+        JButton stop = Ui.button("Stop and save");
+        stop.setEnabled(false);
+        JPanel buttons = new JPanel(new FlowLayout(FlowLayout.RIGHT, 8, 0));
+        buttons.setOpaque(false);
+        buttons.add(start); buttons.add(stop);
+
+        Timer tick = new Timer(400, null);
+        boolean[] sawLoginPost = {false};
+        boolean[] asked = {false};
+        start.addActionListener(e -> {
+            if (ctx.frame() instanceof opensuite.ui.SuiteFrame sf) sf.launchBrowserPublic();
+            else { JOptionPane.showMessageDialog(d, "The browser could not be opened.", "Record a login", JOptionPane.WARNING_MESSAGE); return; }
+            start.setEnabled(false);
+            stop.setEnabled(true);
+            dot.setForeground(new Color(0xD3, 0x2F, 0x2F));
+            status.setText("Recording...");
+            tick.start();
+        });
+        tick.addActionListener(e -> {
+            int n = 0;
+            boolean newCookieSeen = false;
+            for (LogEntry le : ctx.store().all()) {
+                if (le.number() <= cursor || !"proxy".equals(le.tool())) continue;
+                n++;
+                if (!sawLoginPost[0] && "POST".equals(le.method())) {
+                    try {
+                        opensuite.core.HttpMessage req = le.request();
+                        String body = req == null ? null : req.bodyText();
+                        if (body != null && body.toLowerCase(java.util.Locale.ROOT).contains("password")) sawLoginPost[0] = true;
+                    } catch (RuntimeException ignored) { }
+                } else if (sawLoginPost[0] && !asked[0]) {
+                    try {
+                        opensuite.core.HttpMessage resp = le.response();
+                        if (resp != null && resp.header("Set-Cookie") != null) newCookieSeen = true;
+                    } catch (RuntimeException ignored) { }
+                }
+            }
+            counter.setText(n == 0 ? "Waiting for the first request..." : n + (n == 1 ? " request captured" : " requests captured"));
+            // A password was submitted and a session cookie came back since: the login pattern recordings
+            // usually show. Ask once rather than on every tick, so the user is not nagged by it again.
+            if (newCookieSeen && !asked[0]) {
+                asked[0] = true;
+                tick.stop();
+                int choice = JOptionPane.showConfirmDialog(d,
+                        "Login seems completed: a session cookie was set after a password was submitted.\n"
+                                + "Save and close this recording?",
+                        "OpenSuite session recorder", JOptionPane.YES_NO_OPTION, JOptionPane.QUESTION_MESSAGE);
+                if (choice == JOptionPane.YES_OPTION) stop.doClick(); else tick.start();
+            }
+        });
+        stop.addActionListener(e -> { tick.stop(); d.dispose(); finishRecordingMacro(cursor); });
+
+        JPanel south = new JPanel(new BorderLayout(0, 12));
+        south.setOpaque(false);
+        south.add(statusRow, BorderLayout.NORTH);
+        south.add(buttons, BorderLayout.SOUTH);
+
+        box.add(head, BorderLayout.NORTH);
+        box.add(steps, BorderLayout.CENTER);
+        box.add(south, BorderLayout.SOUTH);
+
+        JPanel outer = new JPanel(new BorderLayout());
+        outer.setBackground(Theme.BG);
+        outer.setBorder(Ui.pad(14, 14, 14, 14));
+        outer.add(box, BorderLayout.CENTER);
+
+        d.setContentPane(outer);
+        d.setDefaultCloseOperation(WindowConstants.DISPOSE_ON_CLOSE);
+        d.addWindowListener(new java.awt.event.WindowAdapter() {
+            @Override public void windowClosed(java.awt.event.WindowEvent e) { tick.stop(); }
+        });
+        d.pack();   // sized to fit every step in full, with nothing cut off or truncated
+        d.setLocationRelativeTo(this);
+        d.setVisible(true);
+    }
+
+    /** One numbered step of the recorder's instructions, a small circled digit beside its text. */
+    private static JPanel step(String number, String text) {
+        JLabel badge = new JLabel(number, SwingConstants.CENTER) {
+            @Override protected void paintComponent(Graphics g) {
+                Graphics2D g2 = (Graphics2D) g.create();
+                g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+                g2.setColor(Theme.SURFACE_2);
+                g2.fillOval(0, 0, getWidth() - 1, getHeight() - 1);
+                g2.dispose();
+                super.paintComponent(g);
+            }
+        };
+        badge.setPreferredSize(new Dimension(20, 20));
+        badge.setMaximumSize(new Dimension(20, 20));
+        badge.setFont(badge.getFont().deriveFont(Font.BOLD, 11f));
+        JTextArea body = Ui.note(text);
+        body.setOpaque(false);
+        Ui.sizeNote(body, 390);
+        JPanel row = new JPanel(new BorderLayout(10, 0));
+        row.setOpaque(false);
+        row.setBorder(Ui.pad(5, 0, 5, 0));
+        row.add(badge, BorderLayout.WEST);
+        row.add(body, BorderLayout.CENTER);
+        row.setAlignmentX(Component.LEFT_ALIGNMENT);
+        return row;
+    }
+
+    private void finishRecordingMacro(int cursor) {
+        List<opensuite.session.Macro.Item> items = new ArrayList<>();
+        for (LogEntry le : ctx.store().all()) {
+            if (le.number() <= cursor || !"proxy".equals(le.tool()) || le.service() == null) continue;
+            opensuite.core.HttpMessage req;
+            try { req = le.request(); } catch (RuntimeException ex) { continue; }
+            if (req == null) continue;
+            items.add(new opensuite.session.Macro.Item(le.service(), req.copy()));
+        }
+        if (items.isEmpty()) {
+            JOptionPane.showMessageDialog(this, "No requests were captured. Nothing was proxied while recording was on.",
+                    "Record a login", JOptionPane.WARNING_MESSAGE);
+            return;
+        }
+        String wanted = "Recorded login";
+        String name = wanted;
+        for (int n = 2; ctx.sessions().macro(name) != null; n++) name = wanted + " " + n;
+        opensuite.session.Macro m = new opensuite.session.Macro(name);
+        m.items.addAll(items);
+        ctx.sessions().macros().add(m);
+        ctx.alert("session", "recorded a login macro (" + items.size() + " request(s)): '" + m.name + "'");
+        refreshMacros();
+        macroPicker.setSelectedItem(m.name);
+        chosenByHand = true;
+        useMacro.setSelected(true);
+        showMode();
+    }
+
     // ------------------------------------------------- common to both modes
 
     private final List<Component> checkParts = new ArrayList<>();
@@ -765,7 +1029,7 @@ public final class ApplicationLoginPanel extends JPanel {
 
     private void showOptionsLabel() {
         String watch = !monitor ? "The session is not monitored during the scan."
-                : useCredentials.isSelected() && relogin ? "If the session ends, the scan logs in again."
+                : (useCredentials.isSelected() || useMacro.isSelected()) && relogin ? "If the session ends, the scan logs in again."
                 : pauseOnLoss ? "If the session ends, the scan pauses until a new session is available."
                 : "If the session ends, the scan continues and reports it.";
         optionsLabel.setText(useNone.isSelected() ? " " : watch
@@ -857,16 +1121,17 @@ public final class ApplicationLoginPanel extends JPanel {
         checkNote.setToolTipText(opensuite.ui.Untrusted.text(text));
     }
 
-    /** The headers a check is sent with now: the browser's ticked ones, or the ones a Test login received. */
+    /** The headers a check is sent with now: the browser's ticked ones, or the ones a Test login (or replay) received. */
     private List<ScanAuth.Header> sessionNow() {
-        return useBrowser.isSelected() ? ticked() : useCredentials.isSelected() ? new ArrayList<>(loginSession) : new ArrayList<>();
+        return useBrowser.isSelected() ? ticked()
+                : useCredentials.isSelected() || useMacro.isSelected() ? new ArrayList<>(loginSession) : new ArrayList<>();
     }
 
     /** Open the window where a request is chosen, its response shown and the logged-in text marked and proven. */
     private void addCheck() {
         List<ScanAuth.Header> session = sessionNow();
         if (session.isEmpty()) {
-            JOptionPane.showMessageDialog(this, useCredentials.isSelected()
+            JOptionPane.showMessageDialog(this, useCredentials.isSelected() || useMacro.isSelected()
                     ? "Press Test login first. The session check is marked on a response the application returns after the login."
                     : "No session is selected. Log in to the application in the browser, press Refresh, then add the check.",
                     "Session checks", JOptionPane.INFORMATION_MESSAGE);
@@ -895,7 +1160,8 @@ public final class ApplicationLoginPanel extends JPanel {
         List<ScanAuth.Header> session = sessionNow();
         if (checks.isEmpty()) { checkNote.setText("No session check is set. Press Add to set one."); return; }
         if (session.isEmpty()) {
-            checkNote.setText(useCredentials.isSelected() ? "Press Test login first: the checks are verified with the session the login receives."
+            checkNote.setText(useCredentials.isSelected() || useMacro.isSelected()
+                    ? "Press Test login first: the checks are verified with the session the login receives."
                     : "No session available to test.");
             return;
         }
@@ -965,6 +1231,9 @@ public final class ApplicationLoginPanel extends JPanel {
             a.username = c.username;
             a.password = c.password;
             a.loginUrl = loginPage.getText().strip();
+        } else if (useMacro.isSelected() && selectedMacro() != null) {
+            a.mode = ScanAuth.Mode.MACRO;
+            a.macroName = selectedMacro().name;
         }
         a.sessionMissing = useBrowser.isSelected() && a.mode == ScanAuth.Mode.NONE;
         if (a.mode == ScanAuth.Mode.NONE) a.checks.clear();

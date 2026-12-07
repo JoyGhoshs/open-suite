@@ -31,7 +31,7 @@ import java.util.Set;
  */
 public final class ScanAuth {
 
-    public enum Mode { NONE, BROWSER, CREDENTIALS }
+    public enum Mode { NONE, BROWSER, CREDENTIALS, MACRO }
 
     /**
      * One header the scanner sends. {@code site} is the service it belongs to,
@@ -169,6 +169,8 @@ public final class ScanAuth {
     public String loginUrl = "";
     /** Log in again by itself when the session ends. */
     public boolean relogin = true;
+    /** The recorded session macro to replay, for {@link Mode#MACRO}: its name in {@code SessionManager.macros()}. */
+    public String macroName = "";
 
     /** True when the scan sends nothing of its own: no session and no extra headers. */
     public boolean isEmpty() {
@@ -181,6 +183,7 @@ public final class ScanAuth {
         return switch (mode) {
             case BROWSER -> "the browser's session (" + names(headers) + ")" + extras;
             case CREDENTIALS -> "a login as " + username + extras;
+            case MACRO -> "the recorded login '" + macroName + "'" + extras;
             case NONE -> extra.isEmpty() ? "no login" : extra.size() + " extra header(s)";
         };
     }
@@ -196,7 +199,7 @@ public final class ScanAuth {
         a.mode = mode; a.headers.addAll(headers); a.extra.addAll(extra); a.follow = follow;
         a.checks.addAll(checks); a.skipLogout = skipLogout; a.skipLoops = skipLoops; a.sessionMissing = sessionMissing; a.username = username; a.password = password;
         a.avoid.addAll(avoid); a.dropCookies.addAll(dropCookies); a.monitor = monitor; a.pauseOnLoss = pauseOnLoss;
-        a.loginUrl = loginUrl; a.relogin = relogin;
+        a.loginUrl = loginUrl; a.relogin = relogin; a.macroName = macroName;
         for (Map.Entry<String, Map<String, String>> e : storage.entrySet()) a.storage.put(e.getKey(), new LinkedHashMap<>(e.getValue()));
         return a;
     }
@@ -271,6 +274,46 @@ public final class ScanAuth {
             } catch (RuntimeException ignored) { }
         }
         return null;
+    }
+
+    /** One step of a macro replay, as it happened: the address reached, its method, and the cookies the jar held by then. */
+    public record MacroStep(String url, String method, List<opensuite.session.Cookie> cookies) {}
+
+    /**
+     * What replaying a recorded session macro gave: the session's headers, the
+     * cookies the replay's own jar ended up holding (for showing the session in
+     * the built-in browser, which keeps its own, separate cookie store), the
+     * last address the replay reached (what a logged-in page looks like), and
+     * every step in order, for replaying the flow there one page at a time.
+     */
+    public record MacroSession(List<Header> headers, List<opensuite.session.Cookie> cookies, String lastUrl, List<MacroStep> steps) {}
+
+    /**
+     * Replay a recorded session macro and capture the session it produces,
+     * the same way {@link Mode#CREDENTIALS}'s own login requests are turned
+     * into headers: from the sequence of requests the replay actually sent,
+     * not from its cookie jar directly, since a jar entry recorded with no
+     * domain cannot be pinned to one site. Used both to log a {@link Mode#MACRO}
+     * scan in and to offer a session to test a session check against, before
+     * a scan ever runs.
+     */
+    public static MacroSession replayMacro(opensuite.session.Macro macro) {
+        List<EngineLogin.Seen> seen = new ArrayList<>();
+        opensuite.session.CookieJar jar = new opensuite.session.CookieJar();
+        List<MacroStep> steps = new ArrayList<>();
+        String[] last = {null};
+        macro.run(jar, (svc, req, resp) -> {
+            seen.add(new EngineLogin.Seen(svc, req, resp.statusCode(), resp.bodyText()));
+            String url = svc.url() + req.path();
+            last[0] = url;
+            steps.add(new MacroStep(url, req.method(), jar.all()));
+        });
+        return new MacroSession(captureFrom(seen), jar.all(), last[0], steps);
+    }
+
+    /** The headers alone, as {@link #replayMacro} gives them. */
+    public static List<Header> captureFromMacro(opensuite.session.Macro macro) {
+        return replayMacro(macro).headers();
     }
 
     /** The same, from the requests a browser made while the engine logged in with it, oldest first. */

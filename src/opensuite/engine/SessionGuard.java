@@ -4,6 +4,7 @@ import opensuite.core.Debug;
 import opensuite.core.HttpService;
 import opensuite.core.ScanTask;
 import opensuite.core.SuiteContext;
+import opensuite.session.Macro;
 
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
@@ -305,6 +306,14 @@ public final class SessionGuard {
         } else if (auth.mode == ScanAuth.Mode.BROWSER) {
             live = new ArrayList<>(auth.headers);
             if (live.isEmpty()) throw new Exception("the browser's session was chosen but no session header is selected");
+        } else if (auth.mode == ScanAuth.Mode.MACRO) {
+            task.log("Running the recorded login '" + auth.macroName + "'");
+            ctx.taskChanged(task);
+            List<ScanAuth.Header> got = runMacroLogin();
+            if (got.isEmpty()) throw new Exception("the recorded login '" + auth.macroName
+                    + "' did not produce a session (no cookie or token header was captured; record it again)");
+            live = new ArrayList<>(got);
+            task.log("Recorded login completed: a session was received");
         }
         lastSeen = opensuite.core.LogEntry.peekCounter();
         if (auth.mode != ScanAuth.Mode.NONE && auth.monitor) settleChecks();
@@ -323,11 +332,12 @@ public final class SessionGuard {
                 for (ScanAuth.Check c : checks) task.log("Session check: " + c.request.method() + " " + c.service.url()
                         + c.request.requestTarget() + ". " + c.measured);
                 ScanAuth.Verdict v = verdict(live);
+                boolean suiteLogsIn = auth.mode == ScanAuth.Mode.CREDENTIALS || auth.mode == ScanAuth.Mode.MACRO;
                 if (v.state() == ScanAuth.State.OUT) {
-                    if (auth.mode == ScanAuth.Mode.CREDENTIALS)
+                    if (suiteLogsIn)
                         throw new Exception("the login was not confirmed: after logging in, the session check " + failed + v.detail());
                     lost("The session is not logged in (the check " + failed + v.detail() + ")");
-                } else if (v.state() == ScanAuth.State.IN && auth.mode == ScanAuth.Mode.CREDENTIALS) {
+                } else if (v.state() == ScanAuth.State.IN && suiteLogsIn) {
                     task.log("Login confirmed by the session check");
                 }
             }
@@ -338,6 +348,19 @@ public final class SessionGuard {
         t.setDaemon(true);
         watcher = t;
         t.start();
+    }
+
+    /**
+     * Replay the scan's recorded login macro and capture the session it
+     * produces, the same way a {@link ScanAuth.Mode#CREDENTIALS} login's own
+     * requests are turned into headers: from the sequence of requests the
+     * replay actually sent, not from the cookie jar directly, since a jar
+     * entry with no domain recorded cannot be pinned to one site. Returns an
+     * empty list when the macro does not exist or produced no session.
+     */
+    private List<ScanAuth.Header> runMacroLogin() {
+        Macro m = ctx.sessions().macro(auth.macroName);
+        return m == null ? List.of() : ScanAuth.captureFromMacro(m);
     }
 
     /**
@@ -590,27 +613,37 @@ public final class SessionGuard {
             return;
         }
         failures = 0;
-        if (auth.mode == ScanAuth.Mode.CREDENTIALS && auth.relogin && logins < 3) {
+        if ((auth.mode == ScanAuth.Mode.CREDENTIALS || auth.mode == ScanAuth.Mode.MACRO) && auth.relogin && logins < 3) {
             logins++;
             task.log("The session has ended (the check " + failed + v.detail() + "): logging in again");
             task.setSession("Ended at " + clock() + ", logging in again");
             ctx.taskChanged(task);
-            EngineLogin.Result r = EngineLogin.login(api, ctx.settings(), sites, loginUrl, auth.username, auth.password);
-            if (r.ok()) {
-                live = new ArrayList<>(r.headers());
+            String who = auth.mode == ScanAuth.Mode.CREDENTIALS ? "as " + auth.username : "with '" + auth.macroName + "'";
+            List<ScanAuth.Header> got;
+            String failDetail = null;
+            if (auth.mode == ScanAuth.Mode.CREDENTIALS) {
+                EngineLogin.Result r = EngineLogin.login(api, ctx.settings(), sites, loginUrl, auth.username, auth.password);
+                got = r.ok() ? new ArrayList<>(r.headers()) : List.of();
+                if (!r.ok()) failDetail = r.detail();
+            } else {
+                got = runMacroLogin();
+                if (got.isEmpty()) failDetail = "the recorded login produced no session";
+            }
+            if (failDetail == null) {
+                live = new ArrayList<>(got);
                 apply();
                 // A login counts only when the marked text is back; a failing target leaves it open for the next look.
                 ScanAuth.Verdict now = verdict(live);
                 if (now.state() != ScanAuth.State.OUT) {
-                    task.log(now.state() == ScanAuth.State.IN ? "Logged in again as " + auth.username + ": confirmed by the session check"
-                            : "Logged in again as " + auth.username + "; the session check " + now.detail());
+                    task.log(now.state() == ScanAuth.State.IN ? "Logged in again " + who + ": confirmed by the session check"
+                            : "Logged in again " + who + "; the session check " + now.detail());
                     release();
                     ctx.taskChanged(task);
                     return;
                 }
                 task.log("Logging in again was not confirmed: the check " + failed + now.detail());
             } else {
-                task.log("Logging in again failed: " + r.detail());
+                task.log("Logging in again failed: " + failDetail);
             }
             if (logins < 3) return;
         }
@@ -662,7 +695,7 @@ public final class SessionGuard {
         pausedHere = true;
         task.setNote("Waiting for login");
         task.setState(ScanTask.State.PAUSED);
-        String what = auth.mode == ScanAuth.Mode.CREDENTIALS
+        String what = auth.mode == ScanAuth.Mode.CREDENTIALS || auth.mode == ScanAuth.Mode.MACRO
                 ? why + (auth.relogin ? " and the repeated login was unsuccessful" : "") + ". Paused: resume the scan once the login works."
                 : why + ". Paused: log in again in the browser and the scan resumes automatically.";
         task.log(what);

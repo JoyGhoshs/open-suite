@@ -101,8 +101,8 @@ public class SessionPanel extends SettingsPage {
 
     static String label(String tool) { return Character.toUpperCase(tool.charAt(0)) + tool.substring(1); }
 
-    /** The six buttons that stand beside a rule or macro table, 95px wide. */
-    private static JPanel sixButtons(JButton... buttons) {
+    /** The buttons that stand beside a rule or macro table, 95px wide. */
+    private static JPanel buttonStack(JButton... buttons) {
         for (JButton b : buttons) Ui.sized(b, 95);
         return Ui.buttonColumn(buttons);
     }
@@ -164,7 +164,7 @@ public class SessionPanel extends SettingsPage {
         });
         up.addActionListener(e -> move(sm.rules(), table, ruleModel, -1));
         down.addActionListener(e -> move(sm.rules(), table, ruleModel, 1));
-        return Sections.besideTable(sixButtons(add, edit, remove, duplicate, up, down),
+        return Sections.besideTable(buttonStack(add, edit, remove, duplicate, up, down),
                 Sections.withArrow(Ui.scroll(table), 540, Ui.buttonBlock(6).height));   // as tall as its six buttons
     }
 
@@ -296,6 +296,8 @@ public class SessionPanel extends SettingsPage {
         table.setTableHeader(null);
 
         JButton add = Ui.button("Add", "create a macro");
+        JButton record = Ui.button("Record...", "Record a login by browsing through Open Suite's own browser, "
+                + "the way Burp Suite's session recorder works");
         JButton edit = Ui.button("Edit", "Edit the selected macro");
         JButton remove = Ui.button("Remove", "Remove the selected macro");
         JButton duplicate = Ui.button("Duplicate", "Add a copy of the selected macro");
@@ -307,6 +309,7 @@ public class SessionPanel extends SettingsPage {
             macroModel.fireTableDataChanged();
             editMacro(m);
         });
+        record.addActionListener(e -> recordMacro());
         Runnable editSelected = () -> {
             int i = table.getSelectedRow();
             if (i >= 0) editMacro(sm.macros().get(i));
@@ -330,8 +333,76 @@ public class SessionPanel extends SettingsPage {
         });
         up.addActionListener(e -> move(sm.macros(), table, macroModel, -1));
         down.addActionListener(e -> move(sm.macros(), table, macroModel, 1));
-        return Sections.besideTable(sixButtons(add, edit, remove, duplicate, up, down),
-                Sections.withArrow(Ui.scroll(table), 360, Ui.buttonBlock(6).height));   // as tall as its six buttons
+        return Sections.besideTable(buttonStack(add, record, edit, remove, duplicate, up, down),
+                Sections.withArrow(Ui.scroll(table), 360, Ui.buttonBlock(7).height));
+    }
+
+    /**
+     * The OpenSuite session recorder: rather than a separate browser extension,
+     * it reuses the browser and proxy Open Suite already has. A request is
+     * marked as where recording starts; Open Suite's own browser opens through
+     * the proxy so any login a person can do in a browser is captured exactly
+     * as it happened (every redirect, every MFA step, every form); stopping
+     * turns everything proxied since that mark into a new macro, opened in the
+     * macro editor so it can be trimmed, reordered or tested before it is
+     * relied on - the same review step a hand-built macro already gets.
+     */
+    private void recordMacro() {
+        java.util.List<LogEntry> before = ctx.store().all();
+        int cursor = before.isEmpty() ? 0 : before.get(before.size() - 1).number();
+
+        JDialog d = new JDialog(window(), "Record a login", Dialog.ModalityType.MODELESS);
+        JPanel p = new JPanel(new BorderLayout(0, 14));
+        p.setBorder(Ui.pad(18, 22, 18, 22));
+        JTextArea note = Ui.note("Open Suite's own browser will open through the proxy. Log in to the "
+                + "application as usual - every request it takes, including any multi-step or multi-factor "
+                + "flow, is captured. When you are logged in, come back here and press “Stop and save”.");
+        note.setOpaque(false);
+        JButton start = Ui.primaryButton("Open browser", null);
+        JButton stop = Ui.button("Stop and save");
+        stop.setEnabled(false);
+        start.addActionListener(e -> {
+            if (ctx.frame() instanceof opensuite.ui.SuiteFrame sf) sf.launchBrowserPublic();
+            else JOptionPane.showMessageDialog(d, "The browser could not be opened.", "Record a login", JOptionPane.WARNING_MESSAGE);
+            start.setEnabled(false);
+            stop.setEnabled(true);
+        });
+        stop.addActionListener(e -> {
+            d.dispose();
+            finishRecording(cursor);
+        });
+        JPanel buttons = new JPanel(new FlowLayout(FlowLayout.RIGHT, 8, 0));
+        buttons.add(start); buttons.add(stop);
+        p.add(note, BorderLayout.CENTER);
+        p.add(buttons, BorderLayout.SOUTH);
+        d.setContentPane(p);
+        d.setDefaultCloseOperation(WindowConstants.DISPOSE_ON_CLOSE);
+        d.setSize(460, 190);
+        d.setLocationRelativeTo(window());
+        d.setVisible(true);
+    }
+
+    /** Builds a macro from every proxied request recorded since {@code cursor}, then opens it for review. */
+    private void finishRecording(int cursor) {
+        java.util.List<Macro.Item> items = new java.util.ArrayList<>();
+        for (LogEntry le : ctx.store().all()) {
+            if (le.number() <= cursor || !"proxy".equals(le.tool()) || le.service() == null) continue;
+            HttpMessage req;
+            try { req = le.request(); } catch (RuntimeException ex) { continue; }
+            if (req == null) continue;
+            items.add(new Macro.Item(le.service(), req.copy()));
+        }
+        if (items.isEmpty()) {
+            JOptionPane.showMessageDialog(window(), "No requests were captured. Nothing was proxied while recording was on.",
+                    "Record a login", JOptionPane.WARNING_MESSAGE);
+            return;
+        }
+        Macro m = new Macro(freeName("Recorded login"));
+        m.items.addAll(items);
+        sm.macros().add(m);
+        macroModel.fireTableDataChanged();
+        ctx.alert("session", "recorded a login macro (" + items.size() + " request(s)): '" + m.name + "'");
+        editMacro(m);
     }
 
     /** Rules name their macro, so two macros may not share a name. */

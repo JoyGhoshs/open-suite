@@ -226,6 +226,114 @@ public final class NewTabPage {
     }
     private static volatile Live live;
 
+    /** Whether the built-in browser is open and its control channel is up. */
+    public static boolean open() { return live != null; }
+
+    /** Wait a little for the browser's first tab, for a channel only just opened, and return it attached, or null. */
+    private static String attachFirstTab(Live[] holder) {
+        Live l = null;
+        for (int i = 0; i < 40; i++) {
+            l = live;
+            if (l != null && !l.pages.isEmpty()) break;
+            l = null;
+            try { Thread.sleep(250); } catch (InterruptedException e) { Thread.currentThread().interrupt(); return null; }
+        }
+        if (l == null) return null;
+        holder[0] = l;
+        String page = l.pages.keySet().iterator().next();
+        try {
+            JsonValue attached = ask(l, null, "Target.attachToTarget", "{\"targetId\":\"" + Cdp.jsonEscape(page) + "\",\"flatten\":true}");
+            return attached == null ? null : text(attached.get("sessionId"));
+        } catch (Exception e) {
+            Debug.log("attaching to the browser's tab: " + e);
+            return null;
+        }
+    }
+
+    private static void setCookies(Live l, String session, List<opensuite.session.Cookie> cookies, String forUrl) throws Exception {
+        String host = hostOf(forUrl);
+        for (opensuite.session.Cookie c : cookies) {
+            String domain = c.domain.isEmpty() ? host : c.domain;
+            if (domain == null || domain.isEmpty()) continue;
+            String params = "{\"name\":\"" + Cdp.jsonEscape(c.name) + "\",\"value\":\"" + Cdp.jsonEscape(c.value)
+                    + "\",\"domain\":\"" + Cdp.jsonEscape(domain) + "\",\"path\":\"" + Cdp.jsonEscape(c.path.isEmpty() ? "/" : c.path)
+                    + "\",\"secure\":" + c.secure + "}";
+            ask(l, session, "Network.setCookie", params);
+        }
+    }
+
+    /**
+     * Show a replayed login in the built-in browser, so the user watches it
+     * rather than taking the session's word for it: the cookies a macro
+     * replay collected are set on the browser's own, separate cookie store,
+     * then its first tab is sent to the page the replay last reached. Waits a
+     * little for the browser's first tab when it was only just opened. Does
+     * nothing, and returns false, when the browser cannot be reached.
+     */
+    public static boolean showSession(List<opensuite.session.Cookie> cookies, String url) {
+        if (url == null) return false;
+        Live[] holder = new Live[1];
+        String session = attachFirstTab(holder);
+        if (session == null) return false;
+        Live l = holder[0];
+        try {
+            setCookies(l, session, cookies, url);
+            ask(l, session, "Page.navigate", "{\"url\":\"" + Cdp.jsonEscape(url) + "\"}");
+            return true;
+        } catch (Exception e) {
+            Debug.log("showing a replayed session in the browser: " + e);
+            return false;
+        } finally {
+            detach(l, session);
+        }
+    }
+
+    /**
+     * Replay a recorded login in the built-in browser one page at a time: for
+     * every step the macro reached with a GET, in order, the cookies the
+     * replay had collected by then are set and its tab is sent there, with a
+     * short pause, so the flow visibly plays out rather than jumping straight
+     * to its last page. A step sent by another method (the login form's own
+     * POST) cannot be shown this way and is skipped; the next GET after it
+     * still shows the session that POST produced. Returns false, showing
+     * nothing, when there is no GET step to show or the browser cannot be
+     * reached - the caller then falls back to {@link #showSession}.
+     */
+    public static boolean replaySteps(List<opensuite.engine.ScanAuth.MacroStep> steps) {
+        if (steps == null || steps.isEmpty()) return false;
+        Live[] holder = new Live[1];
+        String session = attachFirstTab(holder);
+        if (session == null) return false;
+        Live l = holder[0];
+        boolean shownAny = false;
+        try {
+            for (opensuite.engine.ScanAuth.MacroStep step : steps) {
+                if (!"GET".equalsIgnoreCase(step.method())) continue;
+                setCookies(l, session, step.cookies(), step.url());
+                ask(l, session, "Page.navigate", "{\"url\":\"" + Cdp.jsonEscape(step.url()) + "\"}");
+                shownAny = true;
+                try { Thread.sleep(700); } catch (InterruptedException e) { Thread.currentThread().interrupt(); break; }
+            }
+            return shownAny;
+        } catch (Exception e) {
+            Debug.log("replaying a recorded login in the browser: " + e);
+            return shownAny;
+        } finally {
+            detach(l, session);
+        }
+    }
+
+    private static void detach(Live l, String session) {
+        try {
+            write(l.to, "{\"id\":" + l.ids.incrementAndGet() + ",\"method\":\"Target.detachFromTarget\",\"params\":{\"sessionId\":\""
+                    + Cdp.jsonEscape(session) + "\"}}");
+        } catch (IOException ignored) { }
+    }
+
+    private static String hostOf(String url) {
+        try { return new java.net.URI(url).getHost(); } catch (Exception e) { return null; }
+    }
+
     /**
      * What the built-in browser holds in its storage for a site, where a
      * single-page application keeps its login: names prefixed "local:" or
