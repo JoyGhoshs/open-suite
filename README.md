@@ -5,15 +5,15 @@
 <p>A free and open-source alternative to Burp Suite, built on the trusted OWASP ZAP engine.</p>
 
 <p>
-<a href="https://github.com/scottsturrock/open-suite/releases/latest/download/opensuite-x86_64.appimage"><img src="https://img.shields.io/badge/Download-AppImage%20for%20Linux-EC673A?style=for-the-badge&labelColor=414143&logo=linux&logoColor=white" alt="Download the latest AppImage for Linux"></a>
+<a href="https://github.com/JoyGhoshs/open-suite/releases/latest/download/opensuite-x86_64.appimage"><img src="https://img.shields.io/badge/Download-AppImage%20for%20Linux-EC673A?style=for-the-badge&labelColor=414143&logo=linux&logoColor=white" alt="Download the latest AppImage for Linux"></a>
 &nbsp;
-<a href="https://github.com/scottsturrock/open-suite/releases/latest/download/opensuite-macos-arm64.dmg"><img src="https://img.shields.io/badge/Download-Mac%20(Apple%20Silicon)-EC673A?style=for-the-badge&labelColor=414143&logo=apple&logoColor=white" alt="Download the latest disk image for Apple Silicon Macs"></a>
+<a href="https://github.com/JoyGhoshs/open-suite/releases/latest/download/opensuite-macos-arm64.dmg"><img src="https://img.shields.io/badge/Download-Mac%20(Apple%20Silicon)-EC673A?style=for-the-badge&labelColor=414143&logo=apple&logoColor=white" alt="Download the latest disk image for Apple Silicon Macs"></a>
 &nbsp;
-<a href="https://github.com/scottsturrock/open-suite/releases/latest/download/opensuite-windows-x64.zip"><img src="https://img.shields.io/badge/Download-Windows-EC673A?style=for-the-badge&labelColor=414143&logo=data%3Aimage%2Fsvg%2Bxml%3Bbase64%2CPHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCIgZmlsbD0id2hpdGUiPjxwYXRoIGQ9Ik0xIDFoMTAuNXYxMC41SDF6TTEyLjUgMUgyM3YxMC41SDEyLjV6TTEgMTIuNWgxMC41VjIzSDF6TTEyLjUgMTIuNUgyM1YyM0gxMi41eiIvPjwvc3ZnPg%3D%3D" alt="Download the latest zip for 64-bit Windows"></a>
+<a href="https://github.com/JoyGhoshs/open-suite/releases/latest/download/opensuite-windows-x64.zip"><img src="https://img.shields.io/badge/Download-Windows-EC673A?style=for-the-badge&labelColor=414143&logo=data%3Aimage%2Fsvg%2Bxml%3Bbase64%2CPHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCIgZmlsbD0id2hpdGUiPjxwYXRoIGQ9Ik0xIDFoMTAuNXYxMC41SDF6TTEyLjUgMUgyM3YxMC41SDEyLjV6TTEgMTIuNWgxMC41VjIzSDF6TTEyLjUgMTIuNUgyM1YyM0gxMi41eiIvPjwvc3ZnPg%3D%3D" alt="Download the latest zip for 64-bit Windows"></a>
 &nbsp;
-<a href="https://github.com/scottsturrock/open-suite/releases/latest"><img src="https://img.shields.io/badge/All%20releases-414143?style=for-the-badge&logo=github&logoColor=white" alt="All releases"></a>
+<a href="https://github.com/JoyGhoshs/open-suite/releases/latest"><img src="https://img.shields.io/badge/All%20releases-414143?style=for-the-badge&logo=github&logoColor=white" alt="All releases"></a>
 &nbsp;
-<a href="https://github.com/scottsturrock/open-suite/stargazers"><img src="https://img.shields.io/github/stars/scottsturrock/open-suite?style=for-the-badge&logo=github&logoColor=white&label=Star&labelColor=414143&color=EC673A" alt="Star on GitHub"></a>
+<a href="https://github.com/JoyGhoshs/open-suite/stargazers"><img src="https://img.shields.io/github/stars/JoyGhoshs/open-suite?style=for-the-badge&logo=github&logoColor=white&label=Star&labelColor=414143&color=EC673A" alt="Star on GitHub"></a>
 &nbsp;
 <a href="LICENSE"><img src="https://img.shields.io/badge/Licence-AGPL--3.0-414143?style=for-the-badge" alt="Licence: GNU AGPL v3.0"></a>
 </p>
@@ -24,7 +24,7 @@ Download and run it:
 
 ```sh
 f=opensuite-x86_64.appimage \
-  && wget https://github.com/scottsturrock/open-suite/releases/latest/download/$f \
+  && wget https://github.com/JoyGhoshs/open-suite/releases/latest/download/$f \
   && chmod +x $f \
   && ./$f
 ```
@@ -38,6 +38,53 @@ f=opensuite-x86_64.appimage \
 </div>
 
 ---
+
+## OpenSuite Fork
+
+This is a fork of Open Suite, kept in step with upstream and extended with a second,
+independent scan engine, a real way to reduce false positives, and a built-in login
+recorder the scan wizard can replay. Everything upstream does, this fork still does;
+what follows is what it adds.
+
+- **A second, native active-scan engine alongside ZAP and nuclei.** Every scan can run
+  all three engines together, each contributing its own findings, rather than ZAP
+  alone. `Settings > Scanner` shows which engines are installed, and a scan that
+  cannot reach nuclei says so in the task log instead of silently skipping it.
+- **False positives, reduced by control probes, not guesses.** The native engine's
+  SQL-error, blind-SQLi and reflected-XSS checks each run a second, deliberately
+  harmless probe alongside the real one; a finding is only reported when the
+  suspicious behaviour appears with the real payload and not with the control. An
+  open-redirect check only tries parameter names a real redirect carrier would use
+  (gf-patterns-derived), instead of firing on every parameter that happens to echo a
+  URL.
+- **Every finding says which engine found it.** A coloured, lettered badge (Z for
+  ZAP, N for nuclei, O for Open Suite's own engine) sits beside each row in the
+  Issues table, with a tooltip naming the engine, so a finding can be weighed against
+  how that engine tends to perform rather than taken on faith.
+- **Scan tiers that also scale nuclei and the native engine.** Lightweight through
+  Deep already controlled ZAP's attack strength; they now also set nuclei's
+  `-severity` filter and how many payload styles the native engine's multi-style
+  checks try, so every engine gets harder to satisfy at the same tier, together.
+- **The OpenSuite session recorder.** Record a login once by browsing it in Open
+  Suite's own browser - every request it takes, including a multi-step or
+  multi-factor flow, is captured as a replayable macro. The New Scan wizard's
+  Application login step can use a recorded login directly, alongside the existing
+  browser-session and username/password options; **Test login** replays it and plays
+  the flow back in the browser itself, page by page, so you watch it work rather than
+  take a status message's word for it. While recording, a password submission
+  followed by a new session cookie is recognised automatically, with a prompt asking
+  whether to save and close the recording, so stopping it is no longer something to
+  remember to do by hand.
+- **Continuous task logging.** A long crawl or audit used to go quiet for stretches
+  with no sign anything was still happening; every engine now logs its progress
+  continuously, host by host and request by request, the way ZAP's own audit log
+  always did.
+- **A native Windows dev build with no Git Bash or WSL.** `build.bat` compiles a dev
+  jar in plain `cmd.exe`, alongside the existing `build.sh`.
+- **A one-click release workflow.** `.github/workflows/release.yml` drafts a
+  release, builds and end-to-end tests the Windows, Linux and macOS packages in
+  parallel, and only publishes it once every platform's build has passed its own
+  test - run entirely from the Actions tab, with nothing to run locally.
 
 ## Free and open source
 
@@ -302,7 +349,7 @@ audited as you browse.
 Download the one file and run it. There is nothing to install: the AppImage
 carries its own Java runtime, the scan engine and the testing browser inside it.
 
-**[Download the latest AppImage](https://github.com/scottsturrock/open-suite/releases/latest/download/opensuite-x86_64.appimage)** - this link always points at the newest release.
+**[Download the latest AppImage](https://github.com/JoyGhoshs/open-suite/releases/latest/download/opensuite-x86_64.appimage)** - this link always points at the newest release.
 
 Linux does not let a freshly downloaded file run until you allow it, so the
 first time you need to mark it runnable. The quickest way, no terminal needed:
@@ -315,7 +362,7 @@ Prefer the terminal? One command does the same:
 
 ```sh
 f=opensuite-x86_64.appimage \
-  && wget https://github.com/scottsturrock/open-suite/releases/latest/download/$f \
+  && wget https://github.com/JoyGhoshs/open-suite/releases/latest/download/$f \
   && chmod +x $f \
   && ./$f
 ```
@@ -327,7 +374,7 @@ later.
 
 ### macOS (Apple Silicon)
 
-**[Download the latest Mac disk image](https://github.com/scottsturrock/open-suite/releases/latest/download/opensuite-macos-arm64.dmg)**
+**[Download the latest Mac disk image](https://github.com/JoyGhoshs/open-suite/releases/latest/download/opensuite-macos-arm64.dmg)**
 (macOS 12 or later, Apple Silicon). Open it and drag **Open Suite** to
 Applications. Like the AppImage it carries its own Java runtime, the scan
 engine and the browser.
@@ -341,12 +388,12 @@ window under the system title bar (Settings > User interface > Display can merge
 them into Open Suite's own title bar instead).
 
 The Mac version is new. If something does not work on your Mac, please
-[open an issue](https://github.com/scottsturrock/open-suite/issues) and say which
+[open an issue](https://github.com/JoyGhoshs/open-suite/issues) and say which
 Mac and macOS version you have.
 
 ### Windows (64-bit)
 
-**[Download the latest Windows zip](https://github.com/scottsturrock/open-suite/releases/latest/download/opensuite-windows-x64.zip)**
+**[Download the latest Windows zip](https://github.com/JoyGhoshs/open-suite/releases/latest/download/opensuite-windows-x64.zip)**
 (Windows 10 or 11, 64-bit). Unpack it anywhere and run **OpenSuite.exe** in the
 **OpenSuite** folder. Nothing is installed: like the AppImage it carries its own
 Java runtime, the scan engine and the browser, and it runs from wherever the
@@ -356,7 +403,7 @@ The program is not signed, so Windows SmartScreen asks once before the first
 start. Click **More info**, then **Run anyway**; it starts normally from then on.
 
 The Windows version is new. If something does not work on your machine, please
-[open an issue](https://github.com/scottsturrock/open-suite/issues) and say which
+[open an issue](https://github.com/JoyGhoshs/open-suite/issues) and say which
 Windows version you have.
 
 The fastest way to test a target is the built-in browser: on the **Proxy** tab
@@ -372,6 +419,9 @@ authority, so there is nothing to configure and no certificate to install.
 ./run.sh        # launch the dev build
 ```
 
+On Windows, `build.bat` does the same in plain `cmd.exe`, with no Git Bash or WSL
+needed (just a JDK on `PATH`, or `jdk/` fetched by `fetch-jdk.sh` in Git Bash first).
+
 `./install-desktop.sh` adds a menu entry for your development build, so it sits
 in your applications list beside the AppImage. No root needed; pass `--system`
 to install it for all users instead.
@@ -381,7 +431,10 @@ Releasing is a maintainer job, described in
 release jar, `./package-appimage.sh` packs the AppImage that is published, and
 `./package-macos.sh` builds the Mac disk image (on an Apple Silicon Mac, or by
 hand with the macOS app workflow), and `./package-windows.sh` builds the Windows
-zip (in Git Bash on Windows, or by hand with the Windows app workflow).
+zip (in Git Bash on Windows, or by hand with the Windows app workflow). The
+**Release** GitHub Actions workflow runs all three builds and their end-to-end
+tests in parallel and publishes one release with every asset attached, once every
+build has passed its own test.
 
 The only compiled-in dependencies are BouncyCastle (the proxy CA) and a Brotli
 decoder. The scan engine, testing browser and a portable JDK are fetched on
