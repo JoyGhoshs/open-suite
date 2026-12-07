@@ -3173,7 +3173,7 @@ public class DashboardTool implements ToolModule {
                 new opensuite.engine.ZapScanner(ctx, ze).auditRequests(items, active, cfg, task);
             } catch (Exception ex) {
                 task.log("Scan engine error: " + ex.getMessage());
-                task.setState(opensuite.core.ScanTask.State.FINISHED);
+                task.setFailure(ex.getMessage());
                 ctx.taskChanged(task);
             }
         }, "zap-audit-items");
@@ -3181,12 +3181,12 @@ public class DashboardTool implements ToolModule {
         t.start();
     }
 
-    private void startSpiderFor(String url, boolean thenAudit) {
-        startSpiderFor(url, thenAudit, opensuite.engine.ScanConfig.crawlDefault(), 10);
+    private opensuite.core.ScanTask startSpiderFor(String url, boolean thenAudit) {
+        return startSpiderFor(url, thenAudit, opensuite.engine.ScanConfig.crawlDefault(), 10);
     }
 
-    private void startSpiderFor(String url, boolean thenAudit, opensuite.engine.ScanConfig cfg, int threads) {
-        startSpiderFor(java.util.List.of(url), thenAudit, cfg, threads);
+    private opensuite.core.ScanTask startSpiderFor(String url, boolean thenAudit, opensuite.engine.ScanConfig cfg, int threads) {
+        return startSpiderFor(java.util.List.of(url), thenAudit, cfg, threads);
     }
 
     /**
@@ -3197,25 +3197,27 @@ public class DashboardTool implements ToolModule {
      * required: detection is ZAP's job, so there is no home-grown fall-back
      * scanner. If the engine is not installed, scanning is unavailable until it
      * is fetched.
+     *
+     * @return the task the URLs are scanned as, or null when nothing was started
      */
-    private void startSpiderFor(java.util.List<String> urls, boolean thenAudit,
+    private opensuite.core.ScanTask startSpiderFor(java.util.List<String> urls, boolean thenAudit,
                                 opensuite.engine.ScanConfig cfg, int threads) {
-        startSpiderFor(urls, thenAudit, cfg, threads, false, null, null, null);
+        return startSpiderFor(urls, thenAudit, cfg, threads, false, null, null, null);
     }
 
-    private void startSpiderFor(java.util.List<String> urls, boolean thenAudit,
+    private opensuite.core.ScanTask startSpiderFor(java.util.List<String> urls, boolean thenAudit,
                                 opensuite.engine.ScanConfig cfg, int threads, boolean isolated, String kind,
                                 opensuite.engine.ScanAuth auth, opensuite.core.Scope custom) {
         // A scan that crawls with the browser does not start without it.
         if (cfg != null && cfg.ajaxSpider() && !opensuite.proxy.BrowserSetup.readyOrFetch(ctx.frame(), ctx,
-                () -> startSpiderFor(urls, thenAudit, cfg, threads, isolated, kind, auth, custom))) return;
+                () -> startSpiderFor(urls, thenAudit, cfg, threads, isolated, kind, auth, custom))) return null;
         opensuite.engine.ZapEngine ze = zapEngine();
         if (ze == null || !ze.available()) {
             JOptionPane.showMessageDialog(ctx.frame(),
                     "The scan engine (OWASP ZAP) is not installed.\n"
                     + "Run ./fetch-zap.sh to add it, then try again.",
                     "Scan engine required", JOptionPane.WARNING_MESSAGE);
-            return;
+            return null;
         }
         // Parse every URL and collect the seeds. Each site (not the whole host: its other ports stay out) goes
         // into the scan's own scope. The project's scope is not touched: that is the user's to set.
@@ -3246,7 +3248,7 @@ public class DashboardTool implements ToolModule {
             own.includeSite(svc);
             seeds.add(new opensuite.engine.ZapScanner.Seed(svc, seedUrl));
         }
-        if (seeds.isEmpty()) return;
+        if (seeds.isEmpty()) return null;
         // What the wizard's detailed scope adds to the sites or takes away from them.
         if (custom != null) {
             for (opensuite.core.Scope.Rule r : custom.include()) own.include().add(r);
@@ -3304,7 +3306,7 @@ public class DashboardTool implements ToolModule {
                 } catch (Exception ex) {
                     task.log("The scan was not started: " + ex.getMessage());
                     task.setNote("Not started: " + ex.getMessage());
-                    task.setState(opensuite.core.ScanTask.State.FINISHED);
+                    task.setFailure(ex.getMessage());
                     ctx.taskChanged(task);
                     ctx.alert("scanner", "Scan " + task.number + " was not started: " + ex.getMessage());
                     return;
@@ -3321,7 +3323,7 @@ public class DashboardTool implements ToolModule {
             } catch (Exception ex) {
                 task.log("Scan engine error: " + ex.getMessage());
                 opensuite.core.Debug.error("scan " + task.number + " stopped on an engine error", ex);
-                task.setState(opensuite.core.ScanTask.State.FINISHED);
+                task.setFailure(ex.getMessage());
                 ctx.taskChanged(task);
             } finally {
                 if (guard != null) guard.end();
@@ -3329,6 +3331,7 @@ public class DashboardTool implements ToolModule {
         }, "zap-scan");
         zth.setDaemon(true);
         zth.start();
+        return task;
     }
 
     // --------------------------------------------------------- the sites of a scan

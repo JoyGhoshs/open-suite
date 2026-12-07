@@ -41,3 +41,5 @@ __pycache__/
 
 # Portable JDK (large; fetched on demand by fetch-jdk.sh)
 /jdk/
+.claude/
+coding-agent-development-overview.md

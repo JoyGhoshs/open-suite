@@ -1,5 +1,6 @@
 package opensuite.core;
 
+import java.io.BufferedInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -17,8 +18,8 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
+
+import opensuite.spider.Cdp;
 
 /**
  * The REST API of Settings &gt; Suite &gt; REST API: other tools start scans,
@@ -29,13 +30,18 @@ import java.util.regex.Pattern;
  * which is the loopback address unless changed, and it has no access beyond
  * what the endpoints below give.
  *
+ * Requests use HTTP/1.x with headers up to 64 KiB and an optional UTF-8 body
+ * up to 1 MiB framed by a single Content-Length. Transfer-Encoding is not supported.
+ * History includes an X-Next-Before header when another page is available. Pass
+ * that value as before on the next request; an evicted cursor returns 410 Gone.
+ *
  * <pre>
  * GET  /v0.1/                                   this list of endpoints
  * GET  /v0.1/knowledge_base/issue_definitions   every kind of issue reported so far
  * POST /v0.1/scan                               {"urls": ["http://..."], "audit": true}; 201 with the task id in Location
  * GET  /v0.1/scan/{task id}                     the scan's status, counts and the issues found on its hosts
  * GET  /v0.1/issues                             every issue in the project
- * GET  /v0.1/history?limit=N                    the newest N requests of the history (100 unless given)
+ * GET  /v0.1/history?limit=N&before=ID          a page of history (default 100, maximum 500)
  * </pre>
  */
 public final class RestApi {
@@ -43,13 +49,24 @@ public final class RestApi {
     public static final String RUNNING = "rest.running", URL = "rest.url", NO_KEY = "rest.noKey", KEYS = "rest.keys";
     public static final String DEFAULT_URL = "http://127.0.0.1:1337";
 
+    /** The most entries one history page may hold, however large a limit is asked for. */
+    static final int MAX_PAGE = 500;
+    /** The most URLs one scan request may launch, so a single call cannot flood the scanner. */
+    static final int MAX_URLS = 100;
+    private static final int MAX_HEADER_BYTES = 64 * 1024;
+    private static final int MAX_BODY_BYTES = 1024 * 1024;
+
+    /** A response: the status line, the JSON body, and any headers beyond the fixed ones. */
+    record Response(String status, String body, Map<String, String> headers) {
+        Response(String status, String body) { this(status, body, Map.of()); }
+    }
     private final SuiteContext ctx;
     private volatile ServerSocket server;
     private volatile String boundTo = "";
     private volatile String problem = "";
 
-    /** The scans started here: task id to the URLs asked for and the first task number that belongs to it. */
-    private record Started(List<String> urls, int afterTask, long at) {}
+    /** The scans started here: the URLs asked for, the tasks created for them, and when they began. */
+    private record Started(List<String> urls, List<Integer> tasks, long at) {}
     private final Map<Integer, Started> scans = new ConcurrentHashMap<>();
     private final AtomicInteger nextScan = new AtomicInteger(1);
 
@@ -107,27 +124,16 @@ public final class RestApi {
     private void serve(Socket c) {
         try (c) {
             c.setSoTimeout(15_000);
-            InputStream in = c.getInputStream();
-            ByteArrayOutputStream head = new ByteArrayOutputStream();
-            int b, state = 0;
-            while (state < 4 && (b = in.read()) >= 0) {
-                head.write(b);
-                state = (b == '\r' && (state == 0 || state == 2)) || (b == '\n' && (state == 1 || state == 3)) ? state + 1 : (b == '\r' ? 1 : 0);
-                if (head.size() > 64 * 1024) break;
-            }
-            HttpMessage req = new HttpMessage(head.toByteArray());
-            int length = 0;
-            try { length = Integer.parseInt(String.valueOf(req.header("Content-Length")).trim()); } catch (NumberFormatException ignored) { }
-            length = Math.max(0, Math.min(length, 1024 * 1024));
-            byte[] body = in.readNBytes(length);
-            String[] answer = handle(req.method(), req.requestTarget(), new String(body, StandardCharsets.UTF_8));
-            byte[] out = answer[1].getBytes(StandardCharsets.UTF_8);
-            StringBuilder h = new StringBuilder("HTTP/1.1 ").append(answer[0]).append("\r\n")
+            Response answer = readRequest(new BufferedInputStream(c.getInputStream()));
+            byte[] out = answer.body().getBytes(StandardCharsets.UTF_8);
+            StringBuilder h = new StringBuilder("HTTP/1.1 ").append(answer.status()).append("\r\n")
                     .append("Content-Type: application/json; charset=utf-8\r\n")
                     .append("Content-Length: ").append(out.length).append("\r\n")
                     .append("X-Content-Type-Options: nosniff\r\n")
                     .append("Connection: close\r\n");
-            if (answer.length > 2) h.append("Location: ").append(answer[2]).append("\r\n");
+            for (Map.Entry<String, String> header : answer.headers().entrySet()) {
+                h.append(header.getKey()).append(": ").append(header.getValue()).append("\r\n");
+            }
             OutputStream os = c.getOutputStream();
             os.write(h.append("\r\n").toString().getBytes(StandardCharsets.ISO_8859_1));
             os.write(out);
@@ -137,8 +143,67 @@ public final class RestApi {
         }
     }
 
-    /** One request: the status line's code and text, the JSON body, and for a new scan its Location. */
-    String[] handle(String method, String target, String body) {
+    Response readRequest(InputStream in) throws IOException {
+        ByteArrayOutputStream head = new ByteArrayOutputStream();
+        int state = 0;
+        while (state < 4) {
+            if (head.size() == MAX_HEADER_BYTES) return error("431 Request Header Fields Too Large", "Request headers are too large.");
+            int b = in.read();
+            if (b < 0) return error("400 Bad Request", "Incomplete request headers.");
+            head.write(b);
+            state = switch (b) {
+                case '\r' -> state == 2 ? 3 : 1;
+                case '\n' -> state == 1 || state == 3 ? state + 1 : 0;
+                default -> 0;
+            };
+        }
+
+        String[] lines = head.toString(StandardCharsets.ISO_8859_1).split("\r\n");
+        if (lines.length == 0 || !lines[0].matches("[A-Za-z]+ /[^\\x00-\\x20\\x7f]* HTTP/1\\.[01]")) {
+            return error("400 Bad Request", "Invalid request line.");
+        }
+        int length = 0;
+        boolean lengthGiven = false;
+        for (int i = 1; i < lines.length; i++) {
+            String line = lines[i];
+            int colon = line.indexOf(':');
+            if (colon <= 0 || !line.substring(0, colon).matches("[!#$%&'*+.^_`|~0-9A-Za-z-]+")) {
+                return error("400 Bad Request", "Invalid request header.");
+            }
+            String name = line.substring(0, colon);
+            String value = line.substring(colon + 1);
+            if (value.chars().anyMatch(ch -> (ch < 32 && ch != '\t') || ch == 127)) {
+                return error("400 Bad Request", "Invalid request header value.");
+            }
+            if (name.equalsIgnoreCase("Transfer-Encoding")) {
+                return error("400 Bad Request", "Transfer-Encoding is not supported.");
+            }
+            if (name.equalsIgnoreCase("Content-Length")) {
+                value = value.trim();
+                if (lengthGiven || !value.matches("[0-9]+")) {
+                    return error("400 Bad Request", "Invalid Content-Length.");
+                }
+                lengthGiven = true;
+                for (int j = 0; j < value.length(); j++) {
+                    length = length * 10 + (value.charAt(j) - '0');
+                    if (length > MAX_BODY_BYTES) return error("413 Content Too Large", "Request body is too large.");
+                }
+            }
+        }
+        byte[] body = in.readNBytes(length);
+        if (body.length != length) return error("400 Bad Request", "Incomplete request body.");
+        String text;
+        try {
+            text = StandardCharsets.UTF_8.newDecoder().decode(java.nio.ByteBuffer.wrap(body)).toString();
+        } catch (java.nio.charset.CharacterCodingException e) {
+            return error("400 Bad Request", "The request body must be UTF-8.");
+        }
+        String[] requestLine = lines[0].split(" ");
+        return handle(requestLine[0], requestLine[1], text);
+    }
+
+    /** Answer one request, with the status line, the JSON body and any headers it needs. */
+    Response handle(String method, String target, String body) {
         String path = target == null ? "/" : target;
         String query = "";
         int q = path.indexOf('?');
@@ -186,44 +251,46 @@ public final class RestApi {
         }
         if (what.equals("history")) {
             if (!get) return error("405 Method Not Allowed", "Use GET.");
-            int limit = 100;
-            Matcher m = Pattern.compile("(?:^|&)limit=(\\d{1,6})").matcher(query);
-            if (m.find()) limit = Integer.parseInt(m.group(1));
-            List<LogEntry> all = ctx.store().all();
-            StringBuilder sb = new StringBuilder("[");
-            for (int i = Math.max(0, all.size() - limit); i < all.size(); i++) {
-                LogEntry e = all.get(i);
-                if (sb.length() > 1) sb.append(',');
-                HttpMessage rq = e.request(), rp = e.response();
-                sb.append("{\"tool\":").append(str(e.tool())).append(",\"url\":").append(str(e.service().url() + (rq == null ? "" : rq.requestTarget())))
-                  .append(",\"method\":").append(str(rq == null ? "" : rq.method()))
-                  .append(",\"status\":").append(rp == null ? 0 : rp.statusCode())
-                  .append(",\"length\":").append(rp == null ? 0 : rp.length())
-                  .append(",\"time\":").append(e.time() == null ? 0 : e.time().getTime()).append('}');
-            }
-            return ok(sb.append(']').toString());
+            return history(query);
         }
         if (what.equals("scan")) {
             if (!post) return error("405 Method Not Allowed", "Use POST.");
-            if (!ctx.canScan()) return error("503 Service Unavailable", "The scanner is not ready yet.");
+            Cdp.JsonValue doc;
+            try {
+                doc = Cdp.JsonValue.parseStrict(body);
+            } catch (RuntimeException e) {
+                return error("400 Bad Request", "The body is not valid JSON.");
+            }
+            if (!doc.isObject()) return error("400 Bad Request", "The body must be a JSON object.");
+            Cdp.JsonValue asked = doc.get("urls");
+            if (asked == null || !asked.isArray()) {
+                return error("400 Bad Request", "Specify the URLs to scan: {\"urls\": [\"http://example.test/\"]}");
+            }
             List<String> urls = new ArrayList<>();
-            Matcher list = Pattern.compile("\"urls\"\\s*:\\s*\\[(.*?)\\]", Pattern.DOTALL).matcher(body);
-            if (list.find()) {
-                Matcher one = Pattern.compile("\"((?:[^\"\\\\]|\\\\.)*)\"").matcher(list.group(1));
-                while (one.find()) urls.add(one.group(1).replace("\\/", "/"));
+            for (Cdp.JsonValue v : asked.asArray()) {
+                if (!v.isString()) return error("400 Bad Request", "Every entry of urls must be a string.");
+                urls.add(v.asString());
             }
             if (urls.isEmpty()) return error("400 Bad Request", "Specify the URLs to scan: {\"urls\": [\"http://example.test/\"]}");
+            if (urls.size() > MAX_URLS) return error("400 Bad Request", "At most " + MAX_URLS + " URLs may be scanned at once.");
             for (String u : urls) {
                 String l = u.toLowerCase(Locale.ROOT);
                 if (!(l.startsWith("http://") || l.startsWith("https://"))) return error("400 Bad Request", "Not an http or https URL: " + u);
             }
-            boolean audit = !Pattern.compile("\"audit\"\\s*:\\s*false").matcher(body).find();
-            int after = 0;
-            for (ScanTask t : ctx.tasks()) after = Math.max(after, t.number);
+            Cdp.JsonValue auditValue = doc.get("audit");
+            if (auditValue != null && !auditValue.isBoolean() && !auditValue.isNull()) {
+                return error("400 Bad Request", "audit is true or false.");
+            }
+            boolean audit = auditValue == null || auditValue.asBoolean();
+            if (!ctx.canScan()) return error("503 Service Unavailable", "The scanner is not ready yet.");
+            List<Integer> created = new ArrayList<>();
             int id = nextScan.getAndIncrement();
-            scans.put(id, new Started(urls, after, System.currentTimeMillis()));
-            for (String u : urls) ctx.launchScan(u, audit);
-            return new String[] { "201 Created", "{\"task_id\":" + id + "}", String.valueOf(id) };
+            scans.put(id, new Started(urls, created, System.currentTimeMillis()));
+            for (String u : urls) {
+                ScanTask t = ctx.launchScan(u, audit);
+                if (t != null) created.add(t.number);
+            }
+            return new Response("201 Created", "{\"task_id\":" + id + "}", Map.of("Location", String.valueOf(id)));
         }
         if (parts.size() == 2 && parts.get(0).equals("scan")) {
             if (!get) return error("405 Method Not Allowed", "Use GET.");
@@ -231,16 +298,20 @@ public final class RestApi {
             try { st = scans.get(Integer.parseInt(parts.get(1))); } catch (NumberFormatException e) { st = null; }
             if (st == null) return error("404 Not Found", "No scan matches that task ID.");
             int requests = 0, total = 0, done = 0;
-            boolean any = false, running = false, paused = false;
+            boolean running = false, paused = false;
+            String failure = "";
+            StringBuilder mine = new StringBuilder();
             for (ScanTask t : ctx.tasks()) {
-                // A scan is one task: a crawl while it crawls, an audit once it goes on to audit.
-                if (t.number <= st.afterTask() || t.type() == ScanTask.Type.LIVE_PASSIVE) continue;
-                any = true;
+                if (!st.tasks().contains(t.number)) continue;
+                if (mine.length() > 0) mine.append(',');
+                mine.append(t.number);
                 requests += t.requests(); total += t.itemsTotal(); done += t.itemsDone();
                 running |= t.state() == ScanTask.State.RUNNING;
                 paused |= t.state() == ScanTask.State.PAUSED;
+                if (failure.isEmpty()) failure = t.failure();
             }
-            String status = !any ? "initializing" : running ? "running" : paused ? "paused" : "succeeded";
+            String status = st.tasks().isEmpty() ? "initializing"
+                    : running ? "running" : paused ? "paused" : failure.isEmpty() ? "succeeded" : "failed";
             List<Issue> found = new ArrayList<>();
             for (Issue i : ctx.issues()) {
                 if (i.time() < st.at()) continue;
@@ -249,11 +320,58 @@ public final class RestApi {
                 }
             }
             return ok("{\"task_id\":" + parts.get(1) + ",\"scan_status\":" + str(status)
+                    + (failure.isEmpty() ? "" : ",\"scan_error\":" + str(failure))
+                    + ",\"scan_tasks\":[" + mine + "]"
                     + ",\"scan_metrics\":{\"audit_requests_made\":" + requests + ",\"audit_queue_items_completed\":" + done
                     + ",\"audit_queue_items_waiting\":" + Math.max(0, total - done) + ",\"issue_events\":" + found.size() + "}"
                     + ",\"issue_events\":" + issues(found) + "}");
         }
         return error("404 Not Found", "Unknown path. GET /v0.1/ lists the endpoints.");
+    }
+
+    private Response history(String query) {
+        int limit = 100;
+        Integer before = null;
+        boolean limitGiven = false;
+        for (String param : query.isEmpty() ? new String[0] : query.split("&")) {
+            int eq = param.indexOf('=');
+            String name = eq < 0 ? param : param.substring(0, eq);
+            String value = eq < 0 ? "" : param.substring(eq + 1);
+            boolean isLimit = name.equals("limit"), isBefore = name.equals("before");
+            if (!isLimit && !isBefore) continue;
+            int n;
+            try {
+                if (!value.matches("[0-9]+")) throw new NumberFormatException();
+                n = Integer.parseInt(value);
+                if (n <= 0) throw new NumberFormatException();
+            } catch (NumberFormatException e) {
+                return error("400 Bad Request", name + " must be a positive 32-bit whole number.");
+            }
+            if (isLimit) {
+                if (limitGiven) return error("400 Bad Request", "limit is given more than once.");
+                limitGiven = true;
+                limit = Math.min(n, MAX_PAGE);
+            } else {
+                if (before != null) return error("400 Bad Request", "before is given more than once.");
+                before = n;
+            }
+        }
+
+        MessageStore.HistoryPage page = ctx.store().recentPage(limit, before);
+        if (page == null) return error("410 Gone", "That history entry is no longer held. Ask again without before.");
+        StringBuilder sb = new StringBuilder("[");
+        for (LogEntry e : page.entries()) {
+            if (sb.length() > 1) sb.append(',');
+            sb.append("{\"id\":").append(e.number()).append(",\"tool\":").append(str(e.tool()))
+              .append(",\"url\":").append(str(e.url()))
+              .append(",\"method\":").append(str(e.method()))
+              .append(",\"status\":").append(e.status())
+              .append(",\"length\":").append(e.responseLen())
+              .append(",\"time\":").append(e.time() == null ? 0 : e.time().getTime()).append('}');
+        }
+        String json = sb.append(']').toString();
+        if (page.nextBefore() == null) return ok(json);
+        return new Response("200 OK", json, Map.of("X-Next-Before", page.nextBefore().toString()));
     }
 
     private static String issues(List<Issue> list) {
@@ -269,8 +387,8 @@ public final class RestApi {
         return sb.append(']').toString();
     }
 
-    private static String[] ok(String json) { return new String[] { "200 OK", json }; }
-    private static String[] error(String status, String message) { return new String[] { status, "{\"error\":" + str(message) + "}" }; }
+    private static Response ok(String json) { return new Response("200 OK", json); }
+    private static Response error(String status, String message) { return new Response(status, "{\"error\":" + str(message) + "}"); }
 
     static String str(String s) {
         if (s == null) return "\"\"";

@@ -130,9 +130,94 @@ list inside the app.
 Pick an item, quote its code in your pull request, and it is merged with full
 credit. To discuss a feature or ask for it to be prioritised, open an issue.
 
-There are no AI features on the roadmap, by design. A security tool runs in
-environments where sending traffic to a third-party model is not acceptable, so
-Open Suite ships none and will not add any.
+## Agent
+
+Open **Agent** for a testing agent that plans a task, uses Open Suite's own tools,
+and asks before it acts. Tasks are on the left; the selected task's conversation is
+on the right, with the agent's plan, each tool call (expand **Details** for the
+arguments and result), and any approval request shown inline. Write a task at the
+bottom and press **Send** or Ctrl+Enter. Start a prompt with `/goal`, or tick
+**Goal mode**, and the agent keeps working until the goal is met or it is blocked
+(up to 60 tool calls instead of 24). Up to three tasks can run at once. Tasks stay in
+memory for the current app session.
+
+**Attach** adds history entries or findings to a task as context, and **Send to
+agent** in any tool's context menu opens a new task with that request and response
+attached. Choose **Settings** for the model and for the **Permissions** page.
+
+What the agent can do:
+
+- Read: finding counts, findings and detail, hosts, HTTP history (filtered, paged,
+  searchable), the site map, scan tasks, the project scope, alerts, and attached
+  messages. Compare two responses, and encode, decode or hash text locally.
+- Active testing: `send_request` sends one HTTP request and `start_scan` starts an
+  Open Suite crawl or audit. Both are refused for any URL outside the project scope,
+  and refused for every URL while the scope is empty. Requests it sends are recorded
+  in history with the source `agent` and use the session handling rules.
+- Change the project: `create_finding` records a finding with evidence from a
+  captured exchange, `update_finding` marks false positives and sets comments,
+  `add_note` annotates history, `send_to_repeater` opens an entry in Repeater.
+- Local files: reports and snapshots in the `agent-workspace` directory. Existing
+  files are never overwritten.
+
+**Autonomy** sets how calls are approved. **Auto** runs read tools on its own and
+asks before anything that writes, changes the project or contacts a target. **HITL**
+asks before every call. **Autonomous** asks for nothing; the scope still applies.
+On the **Permissions** page each tool can be set to **Off** (the model is not told
+it exists), **Ask** or **Allow**. An approval card also offers **Allow tool for this
+session**. **Stop** cancels the task but cannot undo completed calls or recall sent
+data.
+
+The model endpoint can be OpenAI Chat Completions or Anthropic Messages compatible.
+Remote endpoints require HTTPS; loopback HTTP is supported. Use a model that supports
+function calling, or choose **Send counts** for a text-only triage suggestion that
+sends only the four severity counts. **Save settings** keeps the endpoint, model,
+autonomy and permissions, but not the key.
+
+A task asks before it first sends anything to an endpoint. Tool results go to the
+model, so they can include finding details, captured requests and responses, and
+target responses. Do not use an endpoint you do not trust with that data, and do not
+paste secrets into a task. Tool results are treated as untrusted data and cannot
+widen the scope or change the rules the agent works under.
+
+## Template Catalog
+
+Open **Template Catalog** and choose a local folder containing Nuclei-style
+YAML templates. Search by ID, name, or tag, and sort by severity or another column.
+**Refresh** reuses cached metadata for unchanged templates. Unsupported or invalid
+files are skipped with an indexing warning. This tab does not download or execute
+any templates, contact targets, or require the Nuclei binary.
+
+## MCP server and client
+
+Open the **MCP** tab and choose **Start MCP server**. Open Suite starts an MCP
+Streamable HTTP server bound only to `127.0.0.1`; it is stopped by default. Set a
+port, or leave 0 for a free one. Any MCP client can connect and use the same tools
+as the Agent tab, including the ones that send requests, start scans and record
+findings. The built-in client can connect to the server to check it end to end.
+
+Choose **Copy client config** for VS Code (`mcp.json`), a Claude Code command, or
+generic JSON. Each contains the endpoint and a temporary bearer token. The token
+exists only in Open Suite's memory and rotates when the server restarts, but
+pasting the copied configuration into a file writes the token to disk. Do not
+commit it, and copy it again after a restart. Stop the server when it is not in use.
+
+The **Permissions** page sets each tool to **Off**, **Ask** or **Allow**, and it
+applies to calls already connected. **HITL** is the default and asks before each
+call. **Auto** runs `get_triage_summary` without a prompt but asks before returning
+project or workspace details, writing, changing the project or contacting a target.
+**Autonomous** asks for nothing. Tools that are Off are not listed to the client.
+Requests outside the project scope are always refused, whatever the permissions say.
+The **Activity** page lists every call. Bad arguments come back as a tool error with
+the reason, so a client can correct itself. Use only trusted clients: they can read
+sensitive project data and, when allowed, send traffic to in-scope targets.
+
+For disconnected clients, **Project > Export triage summary…** still saves a
+counts-only JSON snapshot. The separate stdio mode can expose that snapshot:
+
+```text
+java -jar opensuite.jar --triage-mcp triage-summary.json
+```
 
 ## Scanning and detection
 

@@ -238,11 +238,15 @@ public final class Cdp {
 
         /** Parses a complete JSON document from {@code text}. */
         public static JsonValue parse(String text) {
-            Parser p = new Parser(text);
+            return new Parser(text, false).parseValue(0);
+        }
+
+        public static JsonValue parseStrict(String text) {
+            Parser p = new Parser(text, true);
+            JsonValue value = p.parseValue(0);
             p.skipWs();
-            JsonValue v = p.parseValue();
-            p.skipWs();
-            return v;
+            if (p.i != text.length()) throw new IllegalArgumentException("Trailing content after JSON value");
+            return value;
         }
 
         public Kind kind() {
@@ -371,11 +375,16 @@ public final class Cdp {
         // --- recursive-descent parser ---
 
         private static final class Parser {
+            private static final int MAX_STRICT_DEPTH = 32;
+            private static final java.util.regex.Pattern JSON_NUMBER = java.util.regex.Pattern.compile(
+                    "-?(?:0|[1-9][0-9]*)(?:\\.[0-9]+)?(?:[eE][+-]?[0-9]+)?");
             private final String s;
+            private final boolean strict;
             private int i;
 
-            Parser(String s) {
+            Parser(String s, boolean strict) {
                 this.s = s;
+                this.strict = strict;
             }
 
             void skipWs() {
@@ -389,15 +398,16 @@ public final class Cdp {
                 }
             }
 
-            JsonValue parseValue() {
+            JsonValue parseValue(int depth) {
+                if (strict && depth > MAX_STRICT_DEPTH) throw new IllegalArgumentException("JSON is nested too deeply");
                 skipWs();
                 if (i >= s.length()) {
                     throw new RuntimeException("unexpected end of JSON");
                 }
                 char c = s.charAt(i);
                 return switch (c) {
-                    case '{' -> parseObject();
-                    case '[' -> parseArray();
+                    case '{' -> parseObject(depth);
+                    case '[' -> parseArray(depth);
                     case '"' -> parseString();
                     case 't', 'f' -> parseBoolean();
                     case 'n' -> parseNull();
@@ -405,7 +415,7 @@ public final class Cdp {
                 };
             }
 
-            JsonValue parseObject() {
+            JsonValue parseObject(int depth) {
                 int start = i;
                 expect('{');
                 Map<String, JsonValue> map = new java.util.LinkedHashMap<>();
@@ -419,8 +429,8 @@ public final class Cdp {
                     JsonValue key = parseString();
                     skipWs();
                     expect(':');
-                    JsonValue val = parseValue();
-                    map.put(key.asString(), val);
+                    if (strict && map.containsKey(key.asString())) throw new IllegalArgumentException("Duplicate JSON object key");
+                    map.put(key.asString(), parseValue(depth + 1));
                     skipWs();
                     char n = next();
                     if (n == ',') {
@@ -434,7 +444,7 @@ public final class Cdp {
                 return new JsonValue(Kind.OBJECT, map, s.substring(start, i));
             }
 
-            JsonValue parseArray() {
+            JsonValue parseArray(int depth) {
                 int start = i;
                 expect('[');
                 List<JsonValue> list = new ArrayList<>();
@@ -444,8 +454,7 @@ public final class Cdp {
                     return new JsonValue(Kind.ARRAY, list, s.substring(start, i));
                 }
                 while (true) {
-                    JsonValue val = parseValue();
-                    list.add(val);
+                    list.add(parseValue(depth + 1));
                     skipWs();
                     char n = next();
                     if (n == ',') {
@@ -490,6 +499,7 @@ public final class Cdp {
                                     throw new RuntimeException("bad unicode escape");
                                 }
                                 String hex = s.substring(i, i + 4);
+                                if (strict && !hex.matches("[0-9a-fA-F]{4}")) throw new IllegalArgumentException("Invalid JSON Unicode escape");
                                 i += 4;
                                 try {
                                     sb.append((char) Integer.parseInt(hex, 16));
@@ -502,6 +512,7 @@ public final class Cdp {
                             default -> throw new RuntimeException("bad escape char: " + e);
                         }
                     } else {
+                        if (strict && c < 0x20) throw new IllegalArgumentException("Unescaped control character in JSON string");
                         sb.append(c);
                     }
                 }
@@ -545,7 +556,7 @@ public final class Cdp {
                     }
                 }
                 String num = s.substring(start, i);
-                if (num.isEmpty()) {
+                if (num.isEmpty() || (strict && !JSON_NUMBER.matcher(num).matches())) {
                     throw new RuntimeException("invalid number at " + start);
                 }
                 try {

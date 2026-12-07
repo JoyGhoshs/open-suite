@@ -453,6 +453,7 @@ public class SuiteFrame extends JFrame implements ToolHost {
         addItem(project, "Import project file", e -> StateIO.restoreDialog(ctx, this));
         project.addSeparator();
         addItem(project, "Project size", e -> ProjectSizeDialog.show(this, ctx));
+        addItem(project, "Export triage summary…", e -> TriageExport.show(this, ctx));
         menuBar.add(project);
 
         for (ToolModule m : modules) {

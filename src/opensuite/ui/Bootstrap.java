@@ -32,6 +32,11 @@ public final class Bootstrap {
         frame.register(new opensuite.organizer.OrganizerTool());
         frame.register(new opensuite.extensions.ExtensionsTool(extensions));
         frame.register(new opensuite.discover.DiscoverTool());
+        frame.register(new TemplateCatalogTool(home.resolve("template-catalog.tsv")));
+        Path agentWorkspace = home.resolve("agent-workspace");
+        opensuite.agent.Attachments attachments = new opensuite.agent.Attachments();
+        frame.register(new McpTool(agentWorkspace, attachments));
+        frame.register(new AgentTriageTool(agentWorkspace, attachments));
 
         registerEngagementActions(ctx);
         return extensions;

@@ -143,6 +143,20 @@ public class MessageStore {
 
     public synchronized List<LogEntry> all() { return new ArrayList<>(entries); }
 
+    record HistoryPage(List<LogEntry> entries, Integer nextBefore) {}
+
+    synchronized HistoryPage recentPage(int limit, Integer before) {
+        int end = entries.size();
+        if (before != null) {
+            while (end > 0 && entries.get(end - 1).number() != before) end--;
+            if (end == 0) return null;
+            end--;
+        }
+        int start = Math.max(0, end - limit);
+        return new HistoryPage(List.copyOf(entries.subList(start, end)),
+                start == 0 || start == end ? null : entries.get(start).number());
+    }
+
     public synchronized int size() { return entries.size(); }
 
     public synchronized LogEntry get(int i) {

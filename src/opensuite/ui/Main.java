@@ -38,6 +38,10 @@ public class Main {
     public static volatile String[] launchArgs = new String[0];
 
     public static void main(String[] args) {
+        if (args.length > 0 && "--triage-mcp".equals(args[0])) {
+            opensuite.core.TriageMcp.main(Arrays.copyOfRange(args, 1, args.length));
+            return;
+        }
         // The name in the macOS menu bar, before anything starts the toolkit.
         if (opensuite.core.Os.MAC) System.setProperty("apple.awt.application.name", "Open Suite");
         // Settings kept under the product's former name come across before anything reads one.

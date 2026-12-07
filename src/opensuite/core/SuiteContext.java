@@ -305,8 +305,12 @@ public class SuiteContext {
     // Starting a scan lives in the dashboard; a right-click in the site map or
     // history starts one through here without those tools depending on each other.
 
-    /** Starts a crawl (and, when {@code audit}, an audit) of a URL. */
-    public interface ScanLauncher { void launch(String url, boolean audit); }
+    /**
+     * Starts a crawl (and, when {@code audit}, an audit) of a URL, and reports
+     * the task it created so a caller can follow exactly that scan. {@code null}
+     * when nothing was started.
+     */
+    public interface ScanLauncher { ScanTask launch(String url, boolean audit); }
 
     private volatile ScanLauncher scanLauncher;
 
@@ -349,10 +353,14 @@ public class SuiteContext {
     /** True once a scan engine owner (the dashboard) has registered a launcher. */
     public boolean canScan() { return scanLauncher != null; }
 
-    /** Start a scan of {@code url}; crawl and audit when {@code audit}, crawl only otherwise. */
-    public void launchScan(String url, boolean audit) {
+    /**
+     * Start a scan of {@code url}; crawl and audit when {@code audit}, crawl only
+     * otherwise. Returns the task created for it, or null when nothing was started.
+     */
+    public ScanTask launchScan(String url, boolean audit) {
         ScanLauncher l = scanLauncher;
-        if (l != null && url != null && !url.isBlank()) l.launch(url, audit);
+        if (l == null || url == null || url.isBlank()) return null;
+        return l.launch(url, audit);
     }
 
     // ---- history ----

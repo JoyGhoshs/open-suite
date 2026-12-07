@@ -124,6 +124,17 @@ public class ScanTask {
     /** Why a paused task is paused when it was not the user who paused it, or empty. */
     public String note()          { return note; }
     public void setNote(String n) { this.note = n == null ? "" : n; }
+
+    // Why the scan stopped without finishing its work, or empty when it did not.
+    // A separate field from the state so that a failed scan stays finished, and
+    // every reader that asks "is this still running" keeps its answer.
+    private volatile String failure = "";
+    /** Why the scan failed, or empty when it did not. */
+    public String failure()       { return failure; }
+    public void setFailure(String why) {
+        this.failure = why == null ? "" : why;
+        this.state = State.FINISHED;
+    }
     private volatile String caution = "", cautionDetail = "";
     /** A part of the scan that did not run, in a few words for the task's card, or empty. */
     public String caution()       { return caution; }
