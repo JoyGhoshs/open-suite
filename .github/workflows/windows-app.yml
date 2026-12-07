@@ -20,6 +20,17 @@ on:
         description: "Commit SHA to build (empty: branch head)"
         required: false
         default: ""
+  # Called by release.yml, which builds all three platforms for one release.
+  workflow_call:
+    inputs:
+      release:
+        type: string
+        required: false
+        default: ""
+      commit:
+        type: string
+        required: false
+        default: ""
 
 # Writing is needed only to attach the file to a release the maintainer named.
 permissions:

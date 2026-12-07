@@ -1,0 +1,109 @@
+# Build and publish a full release: the Windows zip, the Linux AppImage and
+# the macOS disk image, each tested end to end on its own platform, then one
+# GitHub release carrying all three plus a SHA256SUMS file.
+#
+# Run by hand only (Actions tab > Release > Run workflow). This is the same
+# three builds windows-app.yml, linux-app.yml and macos-app.yml already do on
+# their own, orchestrated end to end: it drafts the release, builds and tests
+# every platform in parallel, and only publishes the release once every one of
+# them passed its own end-to-end test. Equivalent to running
+# ./publish.sh <notes-file> and then ./publish.sh --publish <tag> from a
+# maintainer's own machine, for anyone without gh set up locally.
+#
+# A build that fails its test attaches nothing, and the publish step below
+# then fails too (an asset is missing), leaving the release a draft: fix the
+# failure and re-run this workflow with the same version to retry.
+
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release tag (empty: a UTC timestamp, e.g. 20261207-153000)"
+        required: false
+        default: ""
+      commit:
+        description: "Commit SHA to build (empty: branch head)"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+jobs:
+  draft:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.tag.outputs.version }}
+      sha: ${{ steps.tag.outputs.sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.commit || github.ref }}
+          fetch-depth: 0
+
+      - name: Decide the release tag and commit
+        id: tag
+        run: |
+          V="${{ inputs.version }}"
+          [ -n "$V" ] || V="$(date -u +%Y%m%d-%H%M%S)"
+          if [[ ! "$V" =~ ^[0-9]{8}-[0-9]{6}$ ]]; then
+            echo "version must look like 20261207-153000, not $V" >&2
+            exit 1
+          fi
+          echo "version=$V" >> "$GITHUB_OUTPUT"
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Draft the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${{ steps.tag.outputs.version }}" --repo "$GITHUB_REPOSITORY" --draft \
+              --target "${{ steps.tag.outputs.sha }}" \
+              --title "Open Suite ${{ steps.tag.outputs.version }}" \
+              --notes "Automated release build. Published once every platform's build passes its own end-to-end test."
+
+  windows:
+    needs: draft
+    permissions:
+      contents: write
+    uses: ./.github/workflows/windows-app.yml
+    with:
+      release: ${{ needs.draft.outputs.version }}
+      commit: ${{ needs.draft.outputs.sha }}
+
+  linux:
+    needs: draft
+    permissions:
+      contents: write
+    uses: ./.github/workflows/linux-app.yml
+    with:
+      release: ${{ needs.draft.outputs.version }}
+      commit: ${{ needs.draft.outputs.sha }}
+
+  macos:
+    needs: draft
+    permissions:
+      contents: write
+    uses: ./.github/workflows/macos-app.yml
+    with:
+      release: ${{ needs.draft.outputs.version }}
+      commit: ${{ needs.draft.outputs.sha }}
+
+  publish:
+    needs: [draft, windows, linux, macos]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.draft.outputs.sha }}
+
+      - name: Attach checksums and publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OPENSUITE_REPO: ${{ github.repository }}
+        run: ./publish.sh --publish "${{ needs.draft.outputs.version }}"
+
+      - name: Summary
+        run: echo "Published https://github.com/${{ github.repository }}/releases/tag/${{ needs.draft.outputs.version }}" | tee -a "$GITHUB_STEP_SUMMARY"
